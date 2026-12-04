@@ -282,6 +282,130 @@ if (args.Length > 1)
     string goOut = Eval("GO");
     Check(goOut.Contains("?DOM") && !goOut.Contains("9.0000"),
         "FOCAL ?DOM aborts a running program (line 20 never runs)");
+
+    // --- M5.5: compatibility and regression battery ---
+    bool Ordered(string text, params string[] parts)
+    {
+        int pos = 0;
+        foreach (var p in parts)
+        {
+            int i = text.IndexOf(p, pos, StringComparison.Ordinal);
+            if (i < 0) return false;
+            pos = i + p.Length;
+        }
+        return true;
+    }
+    void Feed(params string[] lines)
+    {
+        foreach (var line in lines) m.Console.FeedInput(line + "\r");
+        RunUntilPrompt();
+    }
+
+    Eval("ERASE");
+    // Arithmetic, precedence, formatting (M5.2/M5.3 regressions).
+    CheckFn("(2+3)*4", 20);
+    CheckFn("2+3*4", 14);
+    CheckFn("-2*-3", 6);
+    CheckFn("0.1+0.2", 0.3);
+    CheckFn("1/3+1/3+1/3", 1);
+    CheckFn("100000*100000", 1e10);
+    Check(Eval("TYPE 2/3").Contains("0.6667"),
+        "FOCAL TYPE 2/3 prints 0.6667 (rounded four places)");
+    Eval("SET F=3");
+    CheckFn("F", 3);
+    CheckFn("FABS(-2)+F", 5);
+    // Error set.
+    Check(Eval("TYPE 1/0").Contains("?DIV0"), "FOCAL 1/0 prints ?DIV0");
+    Eval("SET A=100000000");
+    Check(Eval("TYPE A*A*A*A*A*A").Contains("?OVF"),
+        "FOCAL 1e48 prints ?OVF");
+    Check(Eval("TYPE 0.0000000001*0.0000000001*0.0000000001*0.0000000001")
+        .Contains("?UNF"), "FOCAL 1e-40 prints ?UNF");
+    // IF (statement form): execute the rest of the line when nonzero.
+    Check(Eval("IF (1), TYPE 5").Contains("5.0000"), "FOCAL IF (1) executes");
+    Check(!Eval("IF (0), TYPE 6").Contains("6.0000"), "FOCAL IF (0) skips");
+    Check(Eval("IF (-3), TYPE 8").Contains("8.0000"),
+        "FOCAL IF (-3) executes (nonzero)");
+    Check(!Eval("IF (2-2), TYPE 7").Contains("7.0000"),
+        "FOCAL IF (2-2) skips");
+    // FOR as a direct command: integer, fractional, and negative steps.
+    Check(Ordered(Eval("FOR I=1,1,3 TYPE I"), "1.0000", "2.0000", "3.0000"),
+        "FOCAL FOR I=1,1,3 runs the body per value");
+    Check(Ordered(Eval("FOR I=0.5,0.5,2 TYPE I"),
+        "0.5000", "1.0000", "1.5000", "2.0000"),
+        "FOCAL FOR with fractional bounds and step");
+    Check(Ordered(Eval("FOR I=3,-1,1 TYPE I"), "3.0000", "2.0000", "1.0000"),
+        "FOCAL FOR with negative step");
+    // ASK consumes the next input line.
+    Feed("ASK B", "7.5");
+    CheckFn("B", 7.5);
+    // Stored program: factorial via FOR + DO line (group.step numbers).
+    Eval("ERASE");
+    Eval("1.10 SET F=1");
+    Eval("1.20 FOR I=1,5 DO 1.30");
+    Eval("1.25 TYPE F,!");
+    Eval("1.28 QUIT");
+    Eval("1.30 SET F=F*I");
+    Eval("1.35 RETURN");
+    Check(Eval("GO").Contains("120.0000"),
+        "FOCAL program: factorial 5! = 120 via FOR + DO 1.30");
+    // DO as a direct command runs the line immediately.
+    Eval("SET F=2");
+    Eval("SET I=10");
+    Eval("DO 1.30");
+    CheckFn("F", 20);
+    // DO group: DO 2 runs all of group 2, then returns.
+    Eval("ERASE");
+    Eval("1.10 DO 2");
+    Eval("1.20 TYPE 9,!");
+    Eval("1.30 QUIT");
+    Eval("2.10 TYPE 1,!");
+    Eval("2.20 TYPE 2,!");
+    Check(Ordered(Eval("GO"), "1.0000", "2.0000", "9.0000"),
+        "FOCAL program: DO 2 runs group 2 and returns");
+    // WRITE prints group.step keys (2.5 stored, listed as 2.05).
+    Eval("2.5 TYPE 5,!");
+    string wall = Eval("WRITE");
+    Check(wall.Contains("2.05 TYPE 5,!") && wall.Contains("1.10 DO 2"),
+        "FOCAL WRITE lists group.step line numbers (2.5 as 2.05)");
+    string wg = Eval("WRITE 2");
+    Check(wg.Contains("2.10") && !wg.Contains("1.10"),
+        "FOCAL WRITE 2 lists only group 2");
+    Eval("ERASE 2");
+    string wafter = Eval("WRITE");
+    Check(wafter.Contains("1.10") && !wafter.Contains("2.10"),
+        "FOCAL ERASE 2 removes only group 2");
+    Eval("1.20");
+    Check(!Eval("WRITE").Contains("TYPE 9"),
+        "FOCAL typing a bare line number deletes the line");
+    Eval("ERASE");
+    Check(!Eval("WRITE").Contains("TYPE"),
+        "FOCAL ERASE removes the whole program");
+    // GOTO skips lines.
+    Eval("1.10 GO 1.30");
+    Eval("1.20 TYPE 0,!");
+    Eval("1.30 TYPE 7,!");
+    string goGo = Eval("GO");
+    Check(goGo.Contains("7.0000") && !goGo.Contains("0.0000"),
+        "FOCAL program: GO 1.30 skips line 1.20");
+    // 48-line program: probes the parked scratch/program overlap
+    // (line_temp and friends sat at 0x1B00, inside program records 41+,
+    // until the M5.5 fix moved the scratch block to 0x2400).
+    Eval("ERASE");
+    for (int i = 1; i <= 48; i++)
+    {
+        string text = i == 42
+            ? "TYPE 111111+222222+333333+444444" : $"TYPE {i}";
+        Eval($"1.{i:D2} {text}");
+    }
+    string w48 = Eval("WRITE");
+    Check(w48.Contains("1.42 TYPE 111111+222222+333333+444444"),
+        "FOCAL 48-line program: line 1.42 text intact in WRITE");
+    Check(w48.Contains("1.48 TYPE 48"),
+        "FOCAL 48-line program: line 1.48 stored");
+    string go48 = Eval("GO");
+    Check(go48.Contains("1111110.0000") && go48.Contains("48.0000"),
+        "FOCAL 48-line program runs end to end");
 }
 
 

@@ -1,4 +1,4 @@
-; Ruddy Petrel FOCAL/86 V0.1
+; Ruddy Petrel FOCAL/86 V0.4
 ; Prompt, SET, TYPE, expressions (+ - * /, parentheses), and the
 ; M5.4 functions FABS, FSQT, FSIN, FCOS, FATN, FEXP, FLOG.
 ; Values are packed software floats (24-bit mantissa + 8-bit exponent),
@@ -18,6 +18,8 @@ start:
         call puts
 
 main:
+        mov byte [es:program_abort],0
+        mov byte [es:call_depth],0
         mov si,prompt
         call puts
         call readline
@@ -1272,7 +1274,7 @@ store_line:
         mov [es:line_temp],ax
         call skip_spaces
         cmp byte [es:si],0
-        je store_done
+        je store_delete
         mov di,program
         mov cx,64
 store_scan:
@@ -1310,15 +1312,38 @@ store_end:
 store_done:
         ret
 
+store_delete:
+        mov di,program
+        mov cx,64
+sd_scan:
+        mov ax,[es:di]
+        cmp ax,[es:line_temp]
+        je sd_found
+        add di,68
+        loop sd_scan
+        ret
+sd_found:
+        mov word [es:di],0
+        mov byte [es:di+2],0
+        mov si,crlf
+        call puts
+        ret
+
+; parse_line_number: group[.step] at [es:si] -> AX = key.
+; Step parse (ruling, Randall 2026-12-04): the step is a plain
+; integer of up to two digits -- 2.5 and 2.05 are step 5 (key 205),
+; 2.50 is step 50 (key 250), and 1.1 (step 1) differs from 1.10
+; (step 10). Key = group*100 + step. A bare group leaves
+; ln_hasdot = 0 and key = group*100.
 parse_line_number:
         call skip_spaces
         xor ax,ax
-line_digits:
+pln_group:
         mov dl,[es:si]
         cmp dl,'0'
-        jb line_done
+        jb pln_have_group
         cmp dl,'9'
-        ja line_done
+        ja pln_have_group
         sub dl,'0'
         xor dh,dh
         push dx
@@ -1327,8 +1352,45 @@ line_digits:
         pop dx
         add ax,dx
         inc si
-        jmp line_digits
-line_done:
+        jmp pln_group
+pln_have_group:
+        mov [es:ln_group],ax
+        mov bx,100
+        mul bx
+        mov [es:ln_key],ax
+        mov byte [es:ln_hasdot],0
+        cmp byte [es:si],'.'
+        jne pln_done
+        inc si
+        mov byte [es:ln_hasdot],1
+        xor dx,dx
+        xor cx,cx
+pln_step:
+        cmp cx,2
+        jae pln_have_step
+        mov al,[es:si]
+        cmp al,'0'
+        jb pln_have_step
+        cmp al,'9'
+        ja pln_have_step
+        sub al,'0'
+        xor ah,ah
+        push ax
+        mov ax,dx
+        mov bx,10
+        mul bx
+        mov dx,ax
+        pop ax
+        add dx,ax
+        inc si
+        inc cx
+        jmp pln_step
+pln_have_step:
+        mov ax,[es:ln_key]
+        add ax,dx
+        mov [es:ln_key],ax
+pln_done:
+        mov ax,[es:ln_key]
         ret
 
 ; Execute all stored lines in increasing line-number order.
@@ -1525,21 +1587,91 @@ do_goto:
         mov [es:current_line],ax
         ret
 
+; DO line executes that line and returns; DO group executes the
+; whole group and returns at the group boundary (or when the
+; program ends). Execution is synchronous: the subroutine runs
+; inside this call, so DO also works inside a FOR body and as a
+; direct command. RETURN pops the frame (do_return); falling off
+; the end of the target is an implicit return.
 do_do:
         mov si,buffer+2
         call parse_line_number
         mov bl,[es:call_depth]
         cmp bl,8
         jae do_error
-        push ax
         xor bh,bh
         shl bx,1
         mov ax,[es:current_line]
         mov [es:call_stack+bx],ax
+        mov bl,[es:call_depth]
+        xor bh,bh
+        cmp byte [es:ln_hasdot],0
+        je dd_group
+        mov byte [es:call_kind+bx],0
+        jmp dd_run
+dd_group:
+        mov byte [es:call_kind+bx],1
+        mov ax,[es:ln_group]
+        mov [es:call_grp+bx],al
+dd_run:
         inc byte [es:call_depth]
-        pop ax
+        mov ax,[es:ln_key]
         dec ax
         mov [es:current_line],ax
+        push bp
+        mov bp,sp
+        mov al,[es:call_depth]
+        xor ah,ah
+        push ax
+dd_loop:
+        cmp byte [es:program_abort],0
+        jne dd_done
+        mov ax,[bp-2]
+        cmp [es:call_depth],al
+        jb dd_done
+        call find_next
+        cmp word [es:best_addr],0
+        je dd_implicit
+        mov bl,[es:call_depth]
+        dec bl
+        xor bh,bh
+        cmp byte [es:call_kind+bx],0
+        je dd_exec
+        mov ax,[es:best_line]
+        xor dx,dx
+        mov bx,100
+        div bx
+        mov bl,[es:call_depth]
+        dec bl
+        xor bh,bh
+        mov cl,[es:call_grp+bx]
+        xor ch,ch
+        cmp ax,cx
+        jne dd_implicit
+dd_exec:
+        mov ax,[es:best_line]
+        mov [es:current_line],ax
+        mov di,[es:best_addr]
+        lea si,[di+3]
+        mov di,buffer
+        xor cx,cx
+        mov cl,[es:si-1]
+        jcxz dd_go
+dd_copy:
+        mov al,[es:si]
+        mov [es:di],al
+        inc si
+        inc di
+        loop dd_copy
+dd_go:
+        mov byte [es:di],0
+        call execute_buffer
+        jmp dd_loop
+dd_implicit:
+        call do_return
+dd_done:
+        pop ax
+        pop bp
         ret
 do_error:
         mov si,err_msg
@@ -1574,6 +1706,7 @@ do_if:
         cmp byte [es:si],','
         jne do_if_done
         inc si
+        call skip_spaces
         mov di,buffer
 if_copy:
         mov al,[es:si]
@@ -1744,14 +1877,93 @@ for_fp_error:
         call fp_report_error
         ret
 
+; WRITE [group.step | group]: no argument lists the whole
+; program. Line numbers print as group.step with a two-digit step.
 write_program:
+        mov si,buffer+2
+wp_skipword:
+        mov al,[es:si]
+        cmp al,'A'
+        jb wp_word_done
+        cmp al,'Z'
+        ja wp_word_done
+        inc si
+        jmp wp_skipword
+wp_word_done:
+        call skip_spaces
+        cmp byte [es:si],0
+        je wp_all
+        call parse_line_number
+        cmp byte [es:ln_hasdot],0
+        je wp_group
+        mov byte [es:w_mode],2
+        mov ax,[es:ln_key]
+        mov [es:w_target],ax
+        jmp wp_begin
+wp_group:
+        mov byte [es:w_mode],1
+        mov ax,[es:ln_group]
+        mov [es:w_target],ax
+        jmp wp_begin
+wp_all:
+        mov byte [es:w_mode],0
+wp_begin:
         mov word [es:current_line],0
-write_next:
+wp_next:
         call find_next
         cmp word [es:best_addr],0
-        je write_done
+        je wp_done
+        cmp byte [es:w_mode],0
+        je wp_print
+        cmp byte [es:w_mode],2
+        je wp_line
         mov ax,[es:best_line]
+        xor dx,dx
+        mov bx,100
+        div bx
+        cmp ax,[es:w_target]
+        jb wp_skip
+        ja wp_done_far
+        jmp wp_print
+wp_line:
+        mov ax,[es:best_line]
+        cmp ax,[es:w_target]
+        jb wp_skip
+        ja wp_done_far
+        call wp_print_line
+        jmp wp_done
+wp_done_far:
+        jmp wp_done
+wp_skip:
+        mov ax,[es:best_line]
+        mov [es:current_line],ax
+        jmp wp_next
+wp_print:
+        call wp_print_line
+        mov ax,[es:best_line]
+        mov [es:current_line],ax
+        jmp wp_next
+wp_done:
+        ret
+wp_print_line:
+        mov ax,[es:best_line]
+        xor dx,dx
+        mov bx,100
+        div bx
+        push dx
         call print_integer
+        mov al,'.'
+        call putc
+        pop ax
+        xor dx,dx
+        mov bx,10
+        div bx
+        push dx
+        add al,'0'
+        call putc
+        pop ax
+        add al,'0'
+        call putc
         mov al,' '
         call putc
         mov di,[es:best_addr]
@@ -1759,19 +1971,15 @@ write_next:
         add si,3
         xor cx,cx
         mov cl,[es:si-1]
-write_chars:
-        jcxz write_line_done
+wp_chars:
+        jcxz wp_line_done
         mov al,[es:si]
         call putc
         inc si
-        loop write_chars
-write_line_done:
+        loop wp_chars
+wp_line_done:
         mov si,crlf
         call puts
-        mov ax,[es:best_line]
-        mov [es:current_line],ax
-        jmp write_next
-write_done:
         ret
 
 print_integer:
@@ -1798,10 +2006,53 @@ pi_loop:
         loop pi_loop
         ret
 
+; ERASE [group.step | group]: no argument erases the whole
+; program (all 64 records).
 erase_program:
+        mov si,buffer+2
+ep_skipword:
+        mov al,[es:si]
+        cmp al,'A'
+        jb ep_word_done
+        cmp al,'Z'
+        ja ep_word_done
+        inc si
+        jmp ep_skipword
+ep_word_done:
+        call skip_spaces
+        cmp byte [es:si],0
+        je ep_all
+        call parse_line_number
+        mov di,program
+        mov cx,64
+ep_scan:
+        mov ax,[es:di]
+        cmp ax,0
+        je ep_next
+        cmp byte [es:ln_hasdot],0
+        je ep_group_match
+        cmp ax,[es:ln_key]
+        jne ep_next
+        jmp ep_clear
+ep_group_match:
+        xor dx,dx
+        mov bx,100
+        div bx
+        cmp ax,[es:ln_group]
+        jne ep_next
+ep_clear:
+        mov word [es:di],0
+        mov byte [es:di+2],0
+ep_next:
+        add di,68
+        loop ep_scan
+        mov si,crlf
+        call puts
+        ret
+ep_all:
         mov di,program
         xor ax,ax
-        mov cx,1088
+        mov cx,2176
         rep stosw
         mov si,crlf
         call puts
@@ -1831,7 +2082,7 @@ puts:
 puts_done:
         ret
 
-banner:   db 'FOCAL/86 V0.1',0x0D,0x0A,0
+banner:   db 'FOCAL/86 V0.4',0x0D,0x0A,0
 prompt:   db '* ',0
 crlf:     db 0x0D,0x0A,0
 fraction: db '.0000',0
@@ -1881,7 +2132,7 @@ ftf_loop:
         cmp al,[bx+2]
         jne ftf_next
         cmp byte [es:si+4],'('
-        jne factor_var_real
+        jne ftf_var
         add si,5
         push dx
         call parse_expr
@@ -1926,6 +2177,9 @@ ftf_next:
         inc dx
         cmp dx,7
         jb ftf_loop
+        jmp ftf_var
+ftf_var:
+        mov al,'F'
         jmp factor_var_real
 
 ; Packed-slot helpers. DI = RAM offset of the source/destination.
@@ -2614,18 +2868,21 @@ fat_ret:
 buffer       equ 0x0200
 vars         equ 0x0300
 program      equ 0x1000
-line_temp    equ 0x1B00
-current_line equ 0x1B02
-best_line    equ 0x1B04
-best_addr    equ 0x1B06
-ask_var      equ 0x1B08
-program_abort equ 0x1B0A
-call_depth   equ 0x1B0B
-call_stack   equ 0x1B0C
-for_var      equ 0x1B1C
-for_inc      equ 0x1B1E
-for_limit    equ 0x1B22
-for_body     equ 0x1B30
+; Line/run scratch lives at 0x2400, above the program area
+; (records end at 0x2100). It was at 0x1B00 until M5.5, inside
+; program records 41+, where find_next corrupted stored text.
+line_temp    equ 0x2400
+current_line equ 0x2402
+best_line    equ 0x2404
+best_addr    equ 0x2406
+ask_var      equ 0x2408
+program_abort equ 0x240A
+call_depth   equ 0x240B
+call_stack   equ 0x240C
+for_var      equ 0x241C
+for_inc      equ 0x241E
+for_limit    equ 0x2422
+for_body     equ 0x2430
 fp_a         equ 0x2200
 fp_b         equ 0x2204
 fp_err       equ 0x2208
@@ -2662,6 +2919,13 @@ fn_tab       equ 0x2350
 sq_x         equ 0x2360
 sq_y         equ 0x2364
 sq_cnt       equ 0x2368
+ln_key       equ 0x2380
+ln_group     equ 0x2382
+ln_hasdot    equ 0x2384
+call_grp     equ 0x2386
+call_kind    equ 0x238E
+w_mode       equ 0x2396
+w_target     equ 0x2398
 
 times 0xFFF0-($-$$) db 0xFF
         db 0xEA

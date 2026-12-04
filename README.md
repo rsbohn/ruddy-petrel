@@ -33,7 +33,7 @@ Then at the prompt: `ATTACH PTR file`, `ATTACH PTP file`, `BOOT`. Ctrl-E stops t
 
 ### Second milestone — FOCAL V0.1 (implemented)
 
-`rom/focal.asm` provides the `FOCAL/86 V0.1` prompt, `SET`, `TYPE`, and signed 16-bit expressions with `+`, `-`, `*`, `/`, and parentheses. Values print with four decimal places. Build with `./build.sh`, then run:
+`rom/focal.asm` provides the `FOCAL/86` prompt, `SET`, `TYPE`, and expressions with `+`, `-`, `*`, `/`, and parentheses (integer arithmetic at first; software floating point arrived with M5). Values print with four decimal places. Build with `./build.sh`, then run:
 
 ```sh
 ./build/ruddy --rom rom/focal.rom --tapes ./tapes
@@ -43,10 +43,10 @@ Then at the prompt: `ATTACH PTR file`, `ATTACH PTP file`, `BOOT`. Ctrl-E stops t
 
 The FOCAL ROM now accepts numbered `SET`/`TYPE` statements and implements `GO`, `WRITE`, and `ERASE`. Lines are stored in RAM and executed/displayed in ascending line-number order.
 
-### Fourth milestone — FOCAL V0.3 (core implemented)
+### Fourth milestone — FOCAL V0.3 (implemented)
 
 Added `ASK`, `IF`, `FOR`, `GOTO`, `DO`, `RETURN`, and `QUIT`. `FOR` executes the remainder of its line for each value in the configured range.
 
-### M5.1 — floating-point representation specified
+### M5 — software floating point, functions, compatibility (implemented, 2026-12-04)
 
-The software-floating-point format and RAM layout are documented in [`docs/floating-point.md`](docs/floating-point.md). Runtime arithmetic implementation is the next M5 step.
+The evaluator uses the packed software-float format specified in [`docs/floating-point.md`](docs/floating-point.md) (24-bit signed mantissa + 8-bit exponent, rounding throughout): full arithmetic (M5.2), decimal literals and fractional expressions (M5.3), and the FOCAL-69 functions `FABS`, `FSQT`, `FSIN`, `FCOS`, `FATN`, `FEXP`, `FLOG` in radians (M5.4). M5.5 added FOCAL-69 group.step line numbers (`2.5` = `2.05`, step 5; `2.50` is step 50) with group `DO`/`WRITE`/`ERASE`, a compatibility battery in the self-test (117 checks, all passing), and these documents. The banner is now `FOCAL/86 V0.4`. Errors print `?OVF`, `?UNF`, `?DIV0`, or `?DOM` and return to the prompt. Next: V0.5 program saving/loading via paper tape (`LIBRARY SAVE`/`LOAD`; syntax and policy still open).

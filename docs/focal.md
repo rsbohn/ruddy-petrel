@@ -9,8 +9,12 @@ Goal: a ROM-resident implementation of FOCAL-69 on the Ruddy Petrel 8086, with n
 - Machine services provide polled console and paper tape I/O.
 - Sorted variable-length program line records in RAM; symbol table for variables.
 - Recursive-descent expression parser and software floating point (no 8087); the M5.1 representation is specified in [floating-point.md](floating-point.md).
-- Preserve FOCAL-69 syntax and semantics, including group/step line numbers: `2.5` and `2.05` denote the same line, unlike `2.50`.
+- Preserve FOCAL-69 syntax and semantics, including group/step line numbers. The step is a plain integer of up to two digits (ruling, 2026-12-04): `2.5` and `2.05` denote the same line (group 2, step 5), unlike `2.50` (step 50); `1.1` (step 1) differs from `1.10` (step 10). Internally a line number is the key group*100 + step. `DO 2` executes the whole of group 2 and returns at the group boundary; `DO 2.12` executes one line and returns. `WRITE` and `ERASE` accept the same optional group or line argument, and typing a line number alone deletes that line.
 - Verify numeric formatting, functions and command semantics against original FOCAL-69 documentation during implementation.
+
+## Functions and errors
+
+`FABS`, `FSQT`, `FSIN`, `FCOS`, `FATN`, `FEXP`, `FLOG` (FOCAL-69 names; trig in radians). Arithmetic and function errors print a message and return to the `*` prompt, aborting any running program: `?OVF` overflow, `?UNF` underflow, `?DIV0` divide by zero, `?DOM` domain error (`FSQT` of a negative, `FLOG` of zero or less). TYPE prints values in bare form with four decimal places, rounded (e.g. `4.0000`); the `=` form shown in early drafts was not adopted.
 
 ## Persistence
 
@@ -22,17 +26,17 @@ Proposed machine-specific commands `LIBRARY SAVE` and `LIBRARY LOAD` transfer te
 2. FOCAL V0.1: prompt, TYPE, SET, expressions. (implemented)
 3. V0.2: numbered statements, GO, WRITE, ERASE. (implemented)
 4. V0.3: ASK, IF, FOR, GOTO, DO, RETURN, QUIT. (implemented)
-5. V0.4: mathematical functions and compatibility tests. M5.1 numeric representation specified; arithmetic implementation pending.
+5. V0.4: mathematical functions and compatibility tests. (implemented — M5.1 representation, M5.2 arithmetic runtime, M5.3 decimal parser and formatting, M5.4 functions, M5.5 group.step line numbers, compatibility battery, and three latent bugs found and fixed by that battery: bare variable `F` read as 0, `IF` rejecting a space after the comma, and line scratch at 0x1B00 corrupting program records 41+.)
 6. V0.5: program saving/loading via paper tape.
 
 ## Illustrative session
 
 ```text
-FOCAL/86 V0.1
+FOCAL/86 V0.4
 *SET A=2+2
 *TYPE A,!
-=    4.0000
+4.0000
 *
 ```
 
-This is a target interaction, not an implemented or tested transcript.
+A tested transcript: the self-test battery drives the ROM the same way.
