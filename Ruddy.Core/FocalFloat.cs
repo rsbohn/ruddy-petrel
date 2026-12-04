@@ -44,6 +44,53 @@ public readonly struct FocalFloat : IEquatable<FocalFloat>
         return Normalize(mantissa, exponent);
     }
 
+    // Decimal literal conversion, mirroring the ROM parse_number
+    // exactly: digits accumulate into a 48-bit integer (at most 14
+    // significant digits), then the packed value is scaled by 10^e10
+    // with the float operators, one power at a time.
+    public static FocalFloat FromDecimal(string text)
+    {
+        ulong acc = 0;
+        int sig = 0;
+        bool started = false;
+        int e10 = 0;
+        int i = 0;
+        while (i < text.Length && text[i] >= 48 && text[i] <= 57)
+        {
+            int d = text[i] - 48;
+            if (sig < 14)
+            {
+                acc = acc * 10 + (ulong)d;
+                if (!started && acc != 0) started = true;
+                if (started) sig++;
+            }
+            else e10++;
+            i++;
+        }
+        if (i < text.Length && text[i] == 46)
+        {
+            i++;
+            while (i < text.Length && text[i] >= 48 && text[i] <= 57)
+            {
+                int d = text[i] - 48;
+                if (sig < 14)
+                {
+                    acc = acc * 10 + (ulong)d;
+                    if (!started && acc != 0) started = true;
+                    if (started) sig++;
+                    e10--;
+                }
+                i++;
+            }
+        }
+        if (acc == 0) return Zero;
+        var value = Normalize((long)acc, 0);
+        var ten = FromInt(10);
+        while (e10 > 0) { value = value * ten; e10--; }
+        while (e10 < 0) { value = value / ten; e10++; }
+        return value;
+    }
+
     public double ToDouble() => Mantissa * Math.Pow(2, Exponent);
 
     // Normalization rounds once: the wide mantissa is shifted right in a

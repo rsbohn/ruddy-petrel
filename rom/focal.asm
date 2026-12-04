@@ -240,31 +240,14 @@ tr_a3:
         je factor_paren
         cmp al,'-'
         je factor_neg
-        cmp al,'0'
+        cmp al,0x2E
+        je factor_number
+        cmp al,0x30
         jb factor_variable
-        cmp al,'9'
+        cmp al,0x39
         ja factor_variable
-        xor dx,dx
-number_loop:
-        mov al,[es:si]
-        cmp al,'0'
-        jb number_done
-        cmp al,'9'
-        ja number_done
-        sub al,'0'
-        xor ah,ah
-        push ax
-        mov ax,dx
-        mov bx,10
-        mul bx
-        mov dx,ax
-        pop ax
-        add dx,ax
-        inc si
-        jmp number_loop
-number_done:
-        mov ax,dx
-        call fp_from_int
+factor_number:
+        call parse_number
         ret
 factor_variable:
         cmp al,'A'
@@ -958,6 +941,153 @@ fp_div_noround:
         xor ax,ax
         mov [es:wa+4],ax
         jmp fp_pack
+
+; parse_number: decimal literal at [es:si] -> fp_a; si ends past it.
+; Digits accumulate into a 48-bit integer (num_acc, at most 14
+; significant digits) with a decimal exponent (num_e10); the value
+; is packed once, then scaled by 10^e10 one power at a time.
+; Mirrors FocalFloat.FromDecimal in the C# oracle.
+parse_number:
+        xor ax,ax
+        mov [es:num_acc],ax
+        mov [es:num_acc+2],ax
+        mov [es:num_acc+4],ax
+        mov [es:num_e10],ax
+        mov byte [es:num_started],0
+        mov byte [es:num_sig],0
+pn_int_loop:
+        mov al,[es:si]
+        cmp al,0x2E
+        je pn_point
+        cmp al,0x30
+        jb pn_convert
+        cmp al,0x39
+        ja pn_convert
+        call pn_take
+        jc pn_int_extra
+        jmp pn_int_next
+pn_int_extra:
+        inc word [es:num_e10]
+pn_int_next:
+        inc si
+        jmp pn_int_loop
+pn_point:
+        inc si
+pn_frac_loop:
+        mov al,[es:si]
+        cmp al,0x30
+        jb pn_convert
+        cmp al,0x39
+        ja pn_convert
+        call pn_take
+        jc pn_frac_next
+        dec word [es:num_e10]
+pn_frac_next:
+        inc si
+        jmp pn_frac_loop
+pn_convert:
+        mov ax,[es:num_acc]
+        or ax,[es:num_acc+2]
+        or ax,[es:num_acc+4]
+        jnz pn_nonzero
+        xor ax,ax
+        mov [es:fp_a],ax
+        mov [es:fp_a+2],ax
+        ret
+pn_nonzero:
+        mov ax,10
+        call fp_from_int
+        mov ax,[es:fp_a]
+        mov [es:fp_ten],ax
+        mov ax,[es:fp_a+2]
+        mov [es:fp_ten+2],ax
+        mov ax,[es:num_acc]
+        mov [es:wa],ax
+        mov ax,[es:num_acc+2]
+        mov [es:wa+2],ax
+        mov ax,[es:num_acc+4]
+        mov [es:wa+4],ax
+        xor ax,ax
+        mov [es:wa+6],ax
+        mov byte [es:wa+8],0
+        call fp_pack
+        cmp byte [es:fp_err],0
+        jne pn_ret
+        cmp word [es:num_e10],0
+        je pn_ret
+        jg pn_scale_up
+pn_scale_down:
+        mov ax,[es:fp_ten]
+        mov [es:fp_b],ax
+        mov ax,[es:fp_ten+2]
+        mov [es:fp_b+2],ax
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne pn_ret
+        inc word [es:num_e10]
+        jnz pn_scale_down
+        ret
+pn_scale_up:
+        mov ax,[es:fp_ten]
+        mov [es:fp_b],ax
+        mov ax,[es:fp_ten+2]
+        mov [es:fp_b+2],ax
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne pn_ret
+        dec word [es:num_e10]
+        jnz pn_scale_up
+pn_ret:
+        ret
+
+; pn_take: accumulate the ASCII digit in AL into num_acc if the
+; significant-digit budget (14) allows. CF=1 when the budget is spent.
+pn_take:
+        cmp byte [es:num_sig],14
+        jae pn_take_full
+        sub al,0x30
+        xor ah,ah
+        push ax
+        call pn_mul10
+        pop ax
+        add [es:num_acc],ax
+        adc word [es:num_acc+2],0
+        adc word [es:num_acc+4],0
+        cmp byte [es:num_started],0
+        jne pn_take_sig
+        mov ax,[es:num_acc]
+        or ax,[es:num_acc+2]
+        or ax,[es:num_acc+4]
+        jz pn_take_ok
+        mov byte [es:num_started],1
+pn_take_sig:
+        inc byte [es:num_sig]
+pn_take_ok:
+        clc
+        ret
+pn_take_full:
+        stc
+        ret
+
+; pn_mul10: num_acc *= 10 (48-bit).
+pn_mul10:
+        mov ax,[es:num_acc]
+        mov bx,10
+        mul bx
+        mov [es:num_acc],ax
+        mov cx,dx
+        mov ax,[es:num_acc+2]
+        mul bx
+        add ax,cx
+        adc dx,0
+        mov [es:num_acc+2],ax
+        mov cx,dx
+        mov ax,[es:num_acc+4]
+        mul bx
+        add ax,cx
+        adc dx,0
+        mov [es:num_acc+4],ax
+        ret
 
 ; fp_from_int: signed AX -> fp_a.
 fp_from_int:
@@ -1733,6 +1863,11 @@ fp_quo       equ 0x2260
 pr_arr       equ 0x2270
 pr_dig       equ 0x22A0
 pr_cnt       equ 0x22E0
+num_acc      equ 0x2310
+num_e10      equ 0x2316
+num_started  equ 0x2318
+num_sig      equ 0x2319
+fp_ten       equ 0x2320
 
 times 0xFFF0-($-$$) db 0xFF
         db 0xEA

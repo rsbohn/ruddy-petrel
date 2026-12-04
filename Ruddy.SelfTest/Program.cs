@@ -71,6 +71,25 @@ void Check(bool ok, string name)
         if (!FocalFloat.Unpack(fx.Pack()).Equals(fx)) sweepFailures++;
     }
     Check(sweepFailures == 0, "FocalFloat double-witness sweep (2000 pairs, 4 ops + pack round-trips)");
+    // Decimal literals (M5.3): exact for binary fractions, within a
+    // few ulp of the double parse elsewhere.
+    Check(FocalFloat.FromDecimal("0.5").Equals(FocalFloat.FromDouble(0.5)), "FromDecimal 0.5 exact");
+    Check(FocalFloat.FromDecimal("3.25").Equals(FocalFloat.FromDouble(3.25)), "FromDecimal 3.25 exact");
+    Check(FocalFloat.FromDecimal("1024.0625").Equals(FocalFloat.FromDouble(1024.0625)), "FromDecimal 1024.0625 exact");
+    Check(FocalFloat.FromDecimal(".5").Equals(FocalFloat.FromDecimal("0.5")), "FromDecimal leading point");
+    Check(FocalFloat.FromDecimal("3.").Equals(F(3)), "FromDecimal trailing point");
+    Check(FocalFloat.FromDecimal("65535").Equals(FocalFloat.FromDouble(65535.0)), "FromDecimal 65535 full range");
+    string[] decCases = { "0.1", "123.456", "2.675", "0.000001", "99999999999999", "3.14159265", "100000.25" };
+    int decFailures = 0;
+    foreach (var s in decCases)
+    {
+        double want = double.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+        double got = FocalFloat.FromDecimal(s).ToDouble();
+        if (Math.Abs(got - want) > Math.Abs(want) * 0.000004) decFailures++;
+    }
+    Check(decFailures == 0, "FromDecimal close to double parse (7 cases)");
+    Check(FocalFloat.FromDecimal("2.675").ToString() == "2.6750", "FromDecimal 2.675 formats as 2.6750");
+    Check(FocalFloat.FromDecimal("123.456").ToString() == "123.4560", "FromDecimal 123.456 formats as 123.4560");
 }
 
 
