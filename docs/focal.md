@@ -8,7 +8,7 @@ Goal: a ROM-resident implementation of FOCAL-69 on the Ruddy Petrel 8086, with n
 - Firmware initializes the machine and presents the FOCAL `*` prompt.
 - Machine services provide polled console and paper tape I/O.
 - Sorted variable-length program line records in RAM; symbol table for variables.
-- Recursive-descent expression parser and software floating point (no 8087).
+- Recursive-descent expression parser and software floating point (no 8087); the M5.1 representation is specified in [floating-point.md](floating-point.md).
 - Preserve FOCAL-69 syntax and semantics, including group/step line numbers: `2.5` and `2.05` denote the same line, unlike `2.50`.
 - Verify numeric formatting, functions and command semantics against original FOCAL-69 documentation during implementation.
 
@@ -22,7 +22,7 @@ Proposed machine-specific commands `LIBRARY SAVE` and `LIBRARY LOAD` transfer te
 2. FOCAL V0.1: prompt, TYPE, SET, expressions. (implemented)
 3. V0.2: numbered statements, GO, WRITE, ERASE. (implemented)
 4. V0.3: ASK, IF, FOR, GOTO, DO, RETURN, QUIT. (implemented)
-5. V0.4: mathematical functions and compatibility tests.
+5. V0.4: mathematical functions and compatibility tests. M5.1 numeric representation specified; arithmetic implementation pending.
 6. V0.5: program saving/loading via paper tape.
 
 ## Illustrative session

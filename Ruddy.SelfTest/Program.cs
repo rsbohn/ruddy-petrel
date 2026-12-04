@@ -18,6 +18,18 @@ void Check(bool ok, string name)
     if (!ok) failures++;
 }
 
+// M5.2 reference arithmetic checks. These exercise the representation used
+// while the equivalent routines are being moved into the ROM evaluator.
+{
+    var half = FocalFloat.FromInt(1) / FocalFloat.FromInt(2);
+    var result = (FocalFloat.FromInt(1) / FocalFloat.FromInt(2)) +
+                 (FocalFloat.FromInt(1) / FocalFloat.FromInt(4));
+    Check(Math.Abs(half.ToDouble() - 0.5) < 0.00001, "FocalFloat division 1/2");
+    Check(Math.Abs(result.ToDouble() - 0.75) < 0.00001, "FocalFloat add 1/2+1/4");
+    Check(Math.Abs((FocalFloat.FromInt(3) * FocalFloat.FromInt(7)).ToDouble() - 21) < 0.00001,
+          "FocalFloat multiplication");
+}
+
 (Machine m, StringBuilder transcript, MemoryStream ptpOut) NewMachine(byte[] tape, string consoleInput)
 {
     var m = new Machine();

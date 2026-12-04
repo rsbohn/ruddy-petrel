@@ -46,3 +46,7 @@ The FOCAL ROM now accepts numbered `SET`/`TYPE` statements and implements `GO`, 
 ### Fourth milestone — FOCAL V0.3 (core implemented)
 
 Added `ASK`, `IF`, `FOR`, `GOTO`, `DO`, `RETURN`, and `QUIT`. `FOR` executes the remainder of its line for each value in the configured range.
+
+### M5.1 — floating-point representation specified
+
+The software-floating-point format and RAM layout are documented in [`docs/floating-point.md`](docs/floating-point.md). Runtime arithmetic implementation is the next M5 step.
