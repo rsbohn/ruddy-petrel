@@ -406,6 +406,82 @@ if (args.Length > 1)
     string go48 = Eval("GO");
     Check(go48.Contains("1111110.0000") && go48.Contains("48.0000"),
         "FOCAL 48-line program runs end to end");
+
+    // --- V0.5 LIBRARY SAVE / LOAD battery (rulings, Randall
+    // 2026-12-04: LOAD merges by group, SAVE defaults to the
+    // whole program, both take optional group/line arguments,
+    // both report a line count) ---
+    Eval("ERASE");
+    Eval("1.10 SET A=1");
+    Eval("1.20 TYPE A,!");
+    Eval("27.05 SET G=7");
+    Eval("27.10 RETURN");
+    var ptp1 = new MemoryStream();
+    m.Ptp.Attach("out.foc", ptp1);
+    Check(Eval("LIBRARY SAVE").Contains("4 LINES SAVED"),
+        "V0.5 SAVE reports 4 lines");
+    string tapeText = System.Text.Encoding.ASCII.GetString(ptp1.ToArray());
+    Check(tapeText == "1.10 SET A=1\r\n1.20 TYPE A,!\r\n27.05 SET G=7\r\n27.10 RETURN\r\n",
+        "V0.5 SAVE tape is WRITE-format text");
+    m.Ptp.Detach();
+    Eval("ERASE");
+    m.Ptr.Attach("in.foc", ptp1.ToArray());
+    Check(Eval("LIBRARY LOAD").Contains("4 LINES LOADED"),
+        "V0.5 LOAD reports 4 lines");
+    string listing = Eval("WRITE");
+    Check(listing.Contains("1.10 SET A=1") && listing.Contains("27.10 RETURN"),
+        "V0.5 round trip restores the program");
+    Check(Eval("DO 1").Contains("1.0000"),
+        "V0.5 loaded program runs (DO 1)");
+    m.Ptr.Detach();
+
+    // Group save punches just the group.
+    var ptp2 = new MemoryStream();
+    m.Ptp.Attach("grp.foc", ptp2);
+    Check(Eval("LIBRARY SAVE 27").Contains("2 LINES SAVED"),
+        "V0.5 SAVE 27 reports 2 lines");
+    string grpText = System.Text.Encoding.ASCII.GetString(ptp2.ToArray());
+    Check(grpText.Contains("27.05") && !grpText.Contains("1.10"),
+        "V0.5 SAVE 27 punches only group 27");
+    m.Ptp.Detach();
+
+    // Merge: a library tape adds its group to a resident program.
+    Eval("ERASE");
+    Eval("1.10 SET A=1");
+    m.Ptr.Attach("lib.foc", System.Text.Encoding.ASCII.GetBytes("27.05 SET G=7\r\n27.10 RETURN\r\n"));
+    Check(Eval("LIBRARY LOAD").Contains("2 LINES LOADED"),
+        "V0.5 merge LOAD reports 2 lines");
+    string merged = Eval("WRITE");
+    Check(merged.Contains("1.10 SET A=1") && merged.Contains("27.05 SET G=7"),
+        "V0.5 merge keeps resident group, adds library group");
+    m.Ptr.Detach();
+
+    // Group replace: a stale line in the resident group vanishes
+    // when a new version of the group loads over it.
+    Eval("27.99 SET G=99");
+    m.Ptr.Attach("lib2.foc", System.Text.Encoding.ASCII.GetBytes("27.05 SET G=8\r\n"));
+    Eval("LIBRARY LOAD");
+    string replaced = Eval("WRITE");
+    Check(replaced.Contains("27.05 SET G=8") && !replaced.Contains("27.99"),
+        "V0.5 group replace drops stale lines");
+    m.Ptr.Detach();
+
+    // Splice tolerance: blank lines, a comment line, LF endings,
+    // lowercase text, and a partial line at EOF (dropped).
+    Eval("ERASE");
+    m.Ptr.Attach("splice.foc", System.Text.Encoding.ASCII.GetBytes("\r\nC SPLICED IN\r\n3.10 set b=2\n3.20 type b,!\n9.99 SET PAR"));
+    Check(Eval("LIBRARY LOAD").Contains("2 LINES LOADED"),
+        "V0.5 splice tape loads 2 lines");
+    string spliced = Eval("WRITE");
+    Check(spliced.Contains("3.10 SET B=2") && !spliced.Contains("9.99"),
+        "V0.5 splice: blanks/comments skipped, partial line dropped");
+    m.Ptr.Detach();
+
+    // No tape mounted is an error, not a hang.
+    Check(Eval("LIBRARY LOAD").Contains("?"),
+        "V0.5 LOAD with no tape errors");
+    Check(Eval("LIBRARY SAVE").Contains("?"),
+        "V0.5 SAVE with no tape errors");
 }
 
 

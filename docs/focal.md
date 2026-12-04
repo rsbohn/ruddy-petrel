@@ -18,7 +18,7 @@ Goal: a ROM-resident implementation of FOCAL-69 on the Ruddy Petrel 8086, with n
 
 ## Persistence
 
-Proposed machine-specific commands `LIBRARY SAVE` and `LIBRARY LOAD` transfer textual program listings through PTP and PTR respectively. Exact syntax and compatibility remain to be settled. Operator mounts tapes independently; firmware cannot open host filenames. Use an explicit end-of-tape condition for loading, and report device errors. Loading policy (merge versus replace) remains open.
+Machine-specific commands `LIBRARY SAVE` and `LIBRARY LOAD` transfer textual program listings (WRITE format, one numbered line per tape line) through PTP and PTR respectively. The operator mounts tapes independently; the firmware never names host files, so a tape is a plain text file on the host — it can be edited, cut, and spliced with any text editor and loaded back. Rulings (Randall, 2026-12-04): LOAD merges *by group* — the first line seen for a group erases the resident group, then tape lines store over what remains, so a library tape (a group of value generators, say group 27) upgrades its group wholesale and cannot touch other groups; libraries compose as long as group numbers are kept unique. SAVE defaults to the whole program — load a library, write your program around it, and SAVE captures the combined, self-contained whole — and accepts the same optional group or line argument as WRITE and ERASE, for authoring library tapes. Both commands report a line count and print `?` when no tape is mounted. LOAD ends at the reader's end-of-tape status (never a data byte), skips blank lines and lines not starting with a digit (splice comments), uppercases text as the keyboard reader does, and drops a partial line at end of tape. A bare line number on a tape deletes that line, as at the keyboard.
 
 ## Milestones
 
@@ -27,12 +27,12 @@ Proposed machine-specific commands `LIBRARY SAVE` and `LIBRARY LOAD` transfer te
 3. V0.2: numbered statements, GO, WRITE, ERASE. (implemented)
 4. V0.3: ASK, IF, FOR, GOTO, DO, RETURN, QUIT. (implemented)
 5. V0.4: mathematical functions and compatibility tests. (implemented — M5.1 representation, M5.2 arithmetic runtime, M5.3 decimal parser and formatting, M5.4 functions, M5.5 group.step line numbers, compatibility battery, and three latent bugs found and fixed by that battery: bare variable `F` read as 0, `IF` rejecting a space after the comma, and line scratch at 0x1B00 corrupting program records 41+.)
-6. V0.5: program saving/loading via paper tape.
+6. V0.5: program saving/loading via paper tape. (implemented — group-merge LOAD, whole/group/line SAVE, line counts; see Persistence.)
 
 ## Illustrative session
 
 ```text
-FOCAL/86 V0.4
+FOCAL/86 V0.5
 *SET A=2+2
 *TYPE A,!
 4.0000

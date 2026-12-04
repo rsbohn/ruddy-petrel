@@ -31,6 +31,8 @@ main:
         cmp al,'9'
         ja not_numbered
         call store_line
+        mov si,crlf
+        call puts
         jmp main
 not_numbered:
         call execute_buffer
@@ -1269,6 +1271,7 @@ fp_err_print:
 ; Store or replace a numbered line. Records are fixed-size for V0.2:
 ; word line number, byte length, then 63 bytes of statement text.
 store_line:
+        mov byte [es:store_ok],1
         mov si,buffer
         call parse_line_number
         mov [es:line_temp],ax
@@ -1285,6 +1288,7 @@ store_scan:
         je store_here
         add di,68
         loop store_scan
+        mov byte [es:store_ok],0
         mov si,err_msg
         call puts
         ret
@@ -1307,8 +1311,6 @@ store_copy:
 store_end:
         mov byte [es:bx],0
         mov [es:di+2],dl
-        mov si,crlf
-        call puts
 store_done:
         ret
 
@@ -1325,8 +1327,6 @@ sd_scan:
 sd_found:
         mov word [es:di],0
         mov byte [es:di+2],0
-        mov si,crlf
-        call puts
         ret
 
 ; parse_line_number: group[.step] at [es:si] -> AX = key.
@@ -1544,10 +1544,17 @@ execute_write:
         ret
 execute_erase:
         cmp byte [es:buffer],'E'
-        jne execute_error
+        jne execute_library
         cmp byte [es:buffer+1],'R'
         jne execute_error
         call erase_program
+        ret
+execute_library:
+        cmp byte [es:buffer],'L'
+        jne execute_error
+        cmp byte [es:buffer+1],'I'
+        jne execute_error
+        call do_library
         ret
 execute_error:
         mov si,err_msg
@@ -2058,6 +2065,294 @@ ep_all:
         call puts
         ret
 
+; ------------------------------------------------------------------
+; V0.5 LIBRARY SAVE / LOAD via paper tape (rulings, Randall
+; 2026-12-04). A tape carries program text in WRITE format, one
+; numbered line per tape line; the operator mounts tapes, the
+; firmware never names files. LOAD merges by group: the first
+; line seen for a group erases the resident group, then tape
+; lines store over what remains -- a library tape (group 27,
+; say) upgrades its group wholesale and cannot touch other
+; groups, so libraries compose as long as group numbers are
+; kept unique. SAVE punches the whole program, or one group or
+; line with an argument, ready to be cut, spliced, or edited
+; as a text file and loaded back. Both report a line count.
+; LOAD skips blank lines and lines not starting with a digit
+; (splice comments); a partial line at EOF is dropped. A bare
+; number on a tape deletes that line, as at the keyboard.
+
+do_library:
+        mov si,buffer+2
+dl_skipword:
+        mov al,[es:si]
+        cmp al,'A'
+        jb dl_word_done
+        cmp al,'Z'
+        ja dl_word_done
+        inc si
+        jmp dl_skipword
+dl_word_done:
+        call skip_spaces
+        cmp byte [es:si],'S'
+        je dl_save
+        cmp byte [es:si],'L'
+        je dl_load
+        jmp execute_error
+dl_save:
+        jmp library_save
+dl_load:
+        jmp library_load
+
+library_save:
+        add si,4                ; step past SAVE
+        call skip_spaces
+        cmp byte [es:si],0
+        je ls_all
+        call parse_line_number
+        cmp byte [es:ln_hasdot],0
+        je ls_group
+        mov byte [es:w_mode],2
+        mov ax,[es:ln_key]
+        mov [es:w_target],ax
+        jmp ls_begin
+ls_group:
+        mov byte [es:w_mode],1
+        mov ax,[es:ln_group]
+        mov [es:w_target],ax
+        jmp ls_begin
+ls_all:
+        mov byte [es:w_mode],0
+ls_begin:
+        in al,0x18              ; PTP status: bit 1 = mounted
+        test al,0x02
+        jnz ls_mounted
+        mov si,err_msg
+        call puts
+        ret
+ls_mounted:
+        mov word [es:ld_count],0
+        mov word [es:current_line],0
+ls_next:
+        call find_next
+        cmp word [es:best_addr],0
+        je ls_done
+        cmp byte [es:w_mode],0
+        je ls_emit
+        cmp byte [es:w_mode],2
+        je ls_line
+        mov ax,[es:best_line]
+        xor dx,dx
+        mov bx,100
+        div bx
+        cmp ax,[es:w_target]
+        jb ls_skip
+        ja ls_done_far
+        jmp ls_emit
+ls_line:
+        mov ax,[es:best_line]
+        cmp ax,[es:w_target]
+        jb ls_skip
+        ja ls_done_far
+        call ls_emit_line
+        jmp ls_done
+ls_done_far:
+        jmp ls_done
+ls_skip:
+        mov ax,[es:best_line]
+        mov [es:current_line],ax
+        jmp ls_next
+ls_emit:
+        call ls_emit_line
+        mov ax,[es:best_line]
+        mov [es:current_line],ax
+        jmp ls_next
+ls_done:
+        mov ax,[es:ld_count]
+        call print_integer
+        mov si,saved_msg
+        call puts
+        ret
+
+ls_emit_line:
+        mov ax,[es:best_line]
+        xor dx,dx
+        mov bx,100
+        div bx
+        push dx
+        call pi_tape
+        mov al,'.'
+        call ptp_putc
+        pop ax
+        xor dx,dx
+        mov bx,10
+        div bx
+        push dx
+        add al,'0'
+        call ptp_putc
+        pop ax
+        add al,'0'
+        call ptp_putc
+        mov al,' '
+        call ptp_putc
+        mov di,[es:best_addr]
+        mov si,di
+        add si,3
+        xor cx,cx
+        mov cl,[es:si-1]
+ls_chars:
+        jcxz ls_line_done
+        mov al,[es:si]
+        call ptp_putc
+        inc si
+        loop ls_chars
+ls_line_done:
+        mov al,0x0D
+        call ptp_putc
+        mov al,0x0A
+        call ptp_putc
+        inc word [es:ld_count]
+        ret
+
+; pi_tape: print_integer for the punch (AX, unsigned).
+pi_tape:
+        cmp ax,0
+        jne pit_nonzero
+        mov al,'0'
+        call ptp_putc
+        ret
+pit_nonzero:
+        xor cx,cx
+        mov bx,10
+pit_digits:
+        xor dx,dx
+        div bx
+        push dx
+        inc cx
+        cmp ax,0
+        jne pit_digits
+pit_loop:
+        pop dx
+        add dl,'0'
+        mov al,dl
+        call ptp_putc
+        loop pit_loop
+        ret
+
+; ptp_putc: punch AL, waiting for the punch to be ready.
+ptp_putc:
+        push ax
+ptp_wait:
+        in al,0x18
+        test al,0x01
+        jz ptp_wait
+        pop ax
+        out 0x19,al
+        ret
+
+library_load:
+        in al,0x10              ; PTR status: bit 1 = mounted
+        test al,0x02
+        jnz ll_mounted
+        mov si,err_msg
+        call puts
+        ret
+ll_mounted:
+        mov word [es:ld_count],0
+        mov di,ld_seen          ; groups seen on this tape: none yet
+        xor ax,ax
+        mov cx,256
+        rep stosb
+ll_line:
+        mov di,buffer
+ll_char:
+        call ptr_poll
+        jc ll_done              ; EOF: any partial line is dropped
+        cmp al,0x0D
+        je ll_have_line
+        cmp al,0x0A
+        je ll_have_line
+        cmp al,'a'
+        jb ll_notlower
+        cmp al,'z'
+        ja ll_notlower
+        sub al,32
+ll_notlower:
+        cmp di,buffer+250
+        jae ll_char
+        mov [es:di],al
+        inc di
+        jmp ll_char
+ll_have_line:
+        mov byte [es:di],0
+        cmp byte [es:buffer],0
+        je ll_line              ; blank line (or the LF of a CRLF)
+        mov al,[es:buffer]
+        cmp al,'0'
+        jb ll_line              ; splice comment: skip
+        cmp al,'9'
+        ja ll_line
+        mov si,buffer
+        call parse_line_number
+        mov ax,[es:ln_group]
+        mov bx,ax
+        mov cl,3
+        shr bx,cl               ; bitmap byte = group / 8
+        mov cl,al
+        and cl,7                ; bitmap bit = group mod 8
+        mov dl,1
+        shl dl,cl
+        test byte [es:bx+ld_seen],dl
+        jnz ll_store
+        or byte [es:bx+ld_seen],dl
+        call erase_group_ax     ; first sight: group replaced whole
+ll_store:
+        call store_line
+        cmp byte [es:store_ok],0
+        je ll_done              ; store full: '?' already printed
+        inc word [es:ld_count]
+        jmp ll_line
+ll_done:
+        mov ax,[es:ld_count]
+        call print_integer
+        mov si,loaded_msg
+        call puts
+        ret
+
+; ptr_poll: next PTR byte in AL; carry set at end of tape.
+ptr_poll:
+        in al,0x10
+        test al,0x04            ; EOF bit
+        jnz pp_eof
+        test al,0x01            ; character available
+        jz ptr_poll
+        in al,0x11
+        clc
+        ret
+pp_eof:
+        stc
+        ret
+
+; erase_group_ax: erase every record whose key/100 == AX.
+erase_group_ax:
+        mov [es:ld_group],ax
+        mov di,program
+        mov cx,64
+ega_scan:
+        mov ax,[es:di]
+        cmp ax,0
+        je ega_next
+        xor dx,dx
+        mov bx,100
+        div bx
+        cmp ax,[es:ld_group]
+        jne ega_next
+        mov word [es:di],0
+        mov byte [es:di+2],0
+ega_next:
+        add di,68
+        loop ega_scan
+        ret
+
 getc:
         in al,0
         test al,1
@@ -2082,7 +2377,7 @@ puts:
 puts_done:
         ret
 
-banner:   db 'FOCAL/86 V0.4',0x0D,0x0A,0
+banner:   db 'FOCAL/86 V0.5',0x0D,0x0A,0
 prompt:   db '* ',0
 crlf:     db 0x0D,0x0A,0
 fraction: db '.0000',0
@@ -2093,6 +2388,8 @@ divzero_msg: db '?DIV0',0x0D,0x0A,0
 ovf_msg:  db '?OVF',0x0D,0x0A,0
 unf_msg:  db '?UNF',0x0D,0x0A,0
 dom_msg:  db '?DOM',0x0D,0x0A,0
+saved_msg:  db ' LINES SAVED',0x0D,0x0A,0
+loaded_msg: db ' LINES LOADED',0x0D,0x0A,0
 
 ; ------------------------------------------------------------------
 ; M5.4 math functions (rulings, Randall 2026-12-04: FOCAL-69 names,
@@ -2926,6 +3223,10 @@ call_grp     equ 0x2386
 call_kind    equ 0x238E
 w_mode       equ 0x2396
 w_target     equ 0x2398
+store_ok     equ 0x2800
+ld_count     equ 0x2802
+ld_group     equ 0x2804
+ld_seen      equ 0x2810
 
 times 0xFFF0-($-$$) db 0xFF
         db 0xEA
