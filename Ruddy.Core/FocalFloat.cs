@@ -15,11 +15,23 @@ public readonly struct FocalFloat : IEquatable<FocalFloat>
 
     public static FocalFloat Zero => new(0, 0);
 
-    public static FocalFloat FromInt(int value) => Normalize(value, 0);
+    /// <summary>Pack as three little-endian mantissa bytes followed by exponent.</summary>
+    public uint Pack() => (uint)(Mantissa & 0x00FFFFFF) | ((uint)(byte)Exponent << 24);
+
+    public static FocalFloat Unpack(uint packed)
+    {
+        int mantissa = (int)(packed & 0x00FFFFFF);
+        if ((mantissa & 0x00800000) != 0) mantissa |= unchecked((int)0xFF000000);
+        return Normalize(mantissa, (sbyte)(packed >> 24));
+    }
+
+    public static FocalFloat FromInt(int value) => Normalize((long)value, 0);
 
     public static FocalFloat FromDouble(double value)
     {
-        if (value == 0 || double.IsNaN(value) || double.IsInfinity(value)) return Zero;
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            throw new OverflowException("FOCAL floating-point overflow");
+        if (value == 0) return Zero;
         int exponent = (int)Math.Floor(Math.Log2(Math.Abs(value))) - 22;
         long mantissa = (long)Math.Round(value / Math.Pow(2, exponent));
         return Normalize(mantissa, exponent);
@@ -57,8 +69,10 @@ public readonly struct FocalFloat : IEquatable<FocalFloat>
             mantissa <<= 1;
             exponent--;
         }
-        if (exponent is < sbyte.MinValue or > sbyte.MaxValue)
-            throw new OverflowException("FOCAL floating-point exponent overflow");
+        if (exponent < sbyte.MinValue)
+            throw new OverflowException("FOCAL floating-point underflow");
+        if (exponent > sbyte.MaxValue)
+            throw new OverflowException("FOCAL floating-point overflow");
         return new FocalFloat((int)mantissa, (sbyte)exponent);
     }
 

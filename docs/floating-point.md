@@ -15,7 +15,7 @@ The numerical value is:
 mantissa * 2^exponent
 ```
 
-The mantissa is two's-complement and is normalized so that its top two bits differ. Zero is represented by both fields being zero. The exponent is signed two's-complement with a reserved all-ones value for exceptional results during arithmetic; exceptional values are converted to a FOCAL error rather than exposed to the evaluator.
+The mantissa is two's-complement and is normalized so that its top two bits differ. Zero is represented by both fields being zero. The exponent is signed two's-complement. Exponent overflow and underflow are fatal FOCAL runtime errors: the ROM prints an error message and stops execution rather than wrapping or silently clamping.
 
 ## RAM layout
 
@@ -32,8 +32,12 @@ Temporary values use a small fixed stack in RAM. Parser routines must preserve t
 - Detect division by zero before entering the software division routine.
 - Keep line numbers and loop counters as separate integer values.
 
+## Status
+
+The documented format is authoritative. The existing Q8.8 ROM experiment is being replaced and must not be treated as the M5.2 implementation.
+
 ## Conversion and display
 
-Integer literals are converted exactly when representable. Decimal literals are accumulated using decimal multiply/add before conversion to the binary format. `TYPE` converts the value to a signed decimal string with four digits after the decimal point, rounding rather than truncating.
+Integer literals are converted exactly when representable. Decimal literals are deferred to M5.3. `TYPE` converts the value to a signed decimal string with four digits after the decimal point, rounding rather than truncating, unless compatibility testing establishes a different FOCAL convention.
 
 The first implementation target is arithmetic and formatting. Functions will be added only after the representation passes the arithmetic compatibility tests.

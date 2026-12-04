@@ -161,6 +161,11 @@ term_mul:
         call parse_factor
         pop bx
         imul bx
+        mov cx,ax
+        mov ax,dx
+        shl ax,8
+        shr cx,8
+        or ax,cx
         jmp term_loop
 term_div:
         inc si
@@ -178,6 +183,22 @@ term_divide:
         mov ax,bx
         cwd
         mov bx,cx
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
+        shl ax,1
+        rcl dx,1
         idiv bx
         jmp term_loop
 
@@ -212,6 +233,7 @@ number_loop:
         jmp number_loop
 number_done:
         mov ax,dx
+        shl ax,8
         ret
 factor_variable:
         cmp al,'A'
@@ -251,39 +273,52 @@ skip_spaces:
 skip_done:
         ret
 
-; Print signed AX as decimal followed by .0000.
+; Print signed Q8.8 AX as decimal with four fractional digits.
 print_number:
         cmp ax,0
-        jne print_nonzero
-        mov al,'0'
-        call putc
-        jmp print_fraction
-print_nonzero:
-        jns print_positive
+        jns print_fixed_positive
         push ax
         mov al,'-'
         call putc
         pop ax
         neg ax
-print_positive:
-        xor cx,cx
-        mov bx,10
-print_digits:
+print_fixed_positive:
+        mov bx,ax
+        and bx,0x00FF
+        mov cx,8
+print_shift:
+        shr ax,1
+        loop print_shift
+        push bx
+        call print_integer
+        pop bx
+        mov al,'.'
+        call putc
+        mov ax,bx
+        mov dx,10000
+        mul dx
+        mov bx,256
+        div bx
+        mov bx,1000
         xor dx,dx
         div bx
-        push dx
-        inc cx
-        cmp ax,0
-        jne print_digits
-print_digit_loop:
-        pop dx
+        add al,'0'
+        call putc
+        mov ax,dx
+        mov bx,100
+        xor dx,dx
+        div bx
+        add al,'0'
+        call putc
+        mov ax,dx
+        mov bx,10
+        xor dx,dx
+        div bx
+        add al,'0'
+        call putc
         add dl,'0'
         mov al,dl
         call putc
-        loop print_digit_loop
-print_fraction:
-        mov si,fraction
-        call puts
         ret
 
 ; Store or replace a numbered line. Records are fixed-size for V0.2:
@@ -611,7 +646,7 @@ do_for:
         ; Two-argument form: FOR A=start,limit (increment defaults to 1).
         mov ax,[es:for_inc]
         mov [es:for_limit],ax
-        mov word [es:for_inc],1
+        mov word [es:for_inc],256
         jmp for_args_done
 for_three_args:
         inc si

@@ -25,9 +25,13 @@ void Check(bool ok, string name)
     var result = (FocalFloat.FromInt(1) / FocalFloat.FromInt(2)) +
                  (FocalFloat.FromInt(1) / FocalFloat.FromInt(4));
     Check(Math.Abs(half.ToDouble() - 0.5) < 0.00001, "FocalFloat division 1/2");
+    Check(FocalFloat.Unpack(half.Pack()).Equals(half), "FocalFloat packed representation round-trip");
     Check(Math.Abs(result.ToDouble() - 0.75) < 0.00001, "FocalFloat add 1/2+1/4");
     Check(Math.Abs((FocalFloat.FromInt(3) * FocalFloat.FromInt(7)).ToDouble() - 21) < 0.00001,
           "FocalFloat multiplication");
+    bool overflow = false;
+    try { _ = FocalFloat.FromDouble(double.MaxValue); } catch (OverflowException) { overflow = true; }
+    Check(overflow, "FocalFloat overflow is reported");
 }
 
 (Machine m, StringBuilder transcript, MemoryStream ptpOut) NewMachine(byte[] tape, string consoleInput)
