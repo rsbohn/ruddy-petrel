@@ -1,6 +1,7 @@
 ; Ruddy Petrel FOCAL/86 V0.1
-; Prompt, SET, TYPE, and integer expressions (+ - * /, parentheses).
-; Values are 16-bit signed integers and are displayed with four decimal places.
+; Prompt, SET, TYPE, and expressions (+ - * /, parentheses).
+; Values are packed software floats (24-bit mantissa + 8-bit exponent),
+; displayed with four decimal places, rounded. See FocalFloat.cs.
         bits 16
         org 0
 
@@ -73,6 +74,7 @@ read_done:
         sub al,'A'
         xor ah,ah
         shl ax,1
+        shl ax,1
         mov bx,ax
         inc si
         call skip_spaces
@@ -82,9 +84,17 @@ read_done:
         push bx
         call parse_expr
         pop bx
+        cmp byte [es:fp_err],0
+        jne set_fp_error
+        mov ax,[es:fp_a]
         mov [es:vars+bx],ax
+        mov ax,[es:fp_a+2]
+        mov [es:vars+bx+2],ax
         mov si,ok_msg
         call puts
+        ret
+set_fp_error:
+        call fp_report_error
         ret
 set_error:
         mov si,err_msg
@@ -99,6 +109,8 @@ set_error:
         cmp byte [es:si],0
         je type_done
         call parse_expr
+        cmp byte [es:fp_err],0
+        jne type_error
         call print_number
         call skip_spaces
         cmp byte [es:si],','
@@ -118,92 +130,111 @@ set_error:
         mov si,crlf
         call puts
         ret
+ type_error:
+        call fp_report_error
+        ret
 
-; Recursive descent parser. Returns signed integer in AX, advances SI.
+; Recursive descent parser. The value of an expression is left in fp_a
+; (packed float) and SI advances through the input. On an arithmetic
+; error the fp package sets fp_err and the parser unwinds at once;
+; statement handlers report the error and nothing is stored.
 parse_expr:
         call parse_term
 expr_loop:
-        push ax
+        cmp byte [es:fp_err],0
+        jne expr_ret
         call skip_spaces
         cmp byte [es:si],'+'
         je expr_add
         cmp byte [es:si],'-'
         je expr_sub
-        pop ax
+expr_ret:
         ret
 expr_add:
         inc si
+        mov ax,[es:fp_a+2]
+        push ax
+        mov ax,[es:fp_a]
+        push ax
         call parse_term
-        pop bx
-        add ax,bx
+        pop ax
+        mov [es:fp_b],ax
+        pop ax
+        mov [es:fp_b+2],ax
+        cmp byte [es:fp_err],0
+        jne expr_ret
+        call fp_add
         jmp expr_loop
 expr_sub:
         inc si
+        mov ax,[es:fp_a+2]
+        push ax
+        mov ax,[es:fp_a]
+        push ax
         call parse_term
-        pop bx
-        xchg ax,bx
-        sub ax,bx
+        pop ax
+        mov [es:fp_b],ax
+        pop ax
+        mov [es:fp_b+2],ax
+        cmp byte [es:fp_err],0
+        jne expr_ret
+        call fp_swap
+        call fp_sub
         jmp expr_loop
 
 parse_term:
         call parse_factor
 term_loop:
-        push ax
+        cmp byte [es:fp_err],0
+        jne expr_ret
         call skip_spaces
         cmp byte [es:si],'*'
         je term_mul
         cmp byte [es:si],'/'
         je term_div
-        pop ax
         ret
 term_mul:
         inc si
+        mov ax,[es:fp_a+2]
+        push ax
+        mov ax,[es:fp_a]
+        push ax
         call parse_factor
-        pop bx
-        imul bx
-        mov cx,ax
-        mov ax,dx
-        shl ax,8
-        shr cx,8
-        or ax,cx
+        pop ax
+        mov [es:fp_b],ax
+        pop ax
+        mov [es:fp_b+2],ax
+        cmp byte [es:fp_err],0
+        je tr_a1
+        jmp expr_ret
+tr_a1:
+        call fp_mul
         jmp term_loop
 term_div:
         inc si
+        mov ax,[es:fp_a+2]
+        push ax
+        mov ax,[es:fp_a]
+        push ax
         call parse_factor
-        cmp ax,0
-        jne term_divide
-        pop bx
-        mov si,divzero_msg
-        call puts
-        xor ax,ax
-        ret
-term_divide:
-        mov cx,ax
-        pop bx
-        mov ax,bx
-        cwd
-        mov bx,cx
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        shl ax,1
-        rcl dx,1
-        idiv bx
+        pop ax
+        mov [es:fp_b],ax
+        pop ax
+        mov [es:fp_b+2],ax
+        cmp byte [es:fp_err],0
+        je tr_a2
+        jmp expr_ret
+tr_a2:
+        call fp_swap
+        call fp_div
         jmp term_loop
 
 parse_factor:
         call skip_spaces
+        cmp byte [es:fp_err],0
+        je tr_a3
+        jmp expr_ret
+tr_a3:
         mov al,[es:si]
         cmp al,'('
         je factor_paren
@@ -233,7 +264,7 @@ number_loop:
         jmp number_loop
 number_done:
         mov ax,dx
-        shl ax,8
+        call fp_from_int
         ret
 factor_variable:
         cmp al,'A'
@@ -243,12 +274,18 @@ factor_variable:
         sub al,'A'
         xor ah,ah
         shl ax,1
+        shl ax,1
         mov bx,ax
         mov ax,[es:vars+bx]
+        mov [es:fp_a],ax
+        mov ax,[es:vars+bx+2]
+        mov [es:fp_a+2],ax
         inc si
         ret
 factor_zero:
         xor ax,ax
+        mov [es:fp_a],ax
+        mov [es:fp_a+2],ax
         ret
 factor_paren:
         inc si
@@ -262,7 +299,7 @@ factor_done:
 factor_neg:
         inc si
         call parse_factor
-        neg ax
+        call fp_negate
         ret
 
 skip_spaces:
@@ -273,52 +310,818 @@ skip_spaces:
 skip_done:
         ret
 
-; Print signed Q8.8 AX as decimal with four fractional digits.
+; Print fp_a as a decimal with four fractional digits, rounded.
+; S = round(|value| * 10000) is computed exactly as a bignum in pr_arr,
+; then printed with the point four digits from the right.
+; |value| * 10000 = M * 625 * 2^(E+4).
 print_number:
-        cmp ax,0
-        jns print_fixed_positive
-        push ax
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        cmp byte [es:wa+8],0
+        je pn_positive
         mov al,'-'
         call putc
-        pop ax
+pn_positive:
+        mov di,pr_arr
+        xor ax,ax
+        mov cx,16
+pn_zero:
+        mov [es:di],ax
+        add di,2
+        loop pn_zero
+        mov ax,[es:wa]
+        mov bx,625
+        mul bx
+        mov [es:pr_arr],ax
+        mov cx,dx
+        mov ax,[es:wa+2]
+        mul bx
+        add ax,cx
+        adc dx,0
+        mov [es:pr_arr+2],ax
+        mov [es:pr_arr+4],dx
+        mov ax,[es:wa+6]
+        add ax,4
+        jns pn_shift_left
         neg ax
-print_fixed_positive:
+        push ax
+        dec ax
         mov bx,ax
-        and bx,0x00FF
-        mov cx,8
-print_shift:
-        shr ax,1
-        loop print_shift
-        push bx
-        call print_integer
-        pop bx
+        shr bx,1
+        shr bx,1
+        shr bx,1
+        and ax,7
+        mov cl,al
+        mov al,1
+        shl al,cl
+        mov di,pr_arr
+        add di,bx
+        add [es:di],al
+        jnc pn_added
+pn_propagate:
+        inc di
+        add byte [es:di],1
+        jc pn_propagate
+pn_added:
+        pop cx
+pn_shr:
+        call pr_shr1
+        loop pn_shr
+        jmp pn_digits
+pn_shift_left:
+        mov cx,ax
+        jcxz pn_digits
+pn_shl:
+        call pr_shl1
+        loop pn_shl
+pn_digits:
+        mov byte [es:pr_cnt],0
+        mov di,pr_dig
+pn_gen:
+        call pr_iszero
+        je pn_print
+        call pr_div10
+        mov [es:di],al
+        inc di
+        inc byte [es:pr_cnt]
+        jmp pn_gen
+pn_print:
+        cmp byte [es:pr_cnt],0
+        jne pn_have
+        mov al,'0'
+        call putc
+        mov si,fraction
+        call puts
+        ret
+pn_have:
+        cmp byte [es:pr_cnt],4
+        jbe pn_small
+        xor ax,ax
+        mov al,[es:pr_cnt]
+        dec ax
+        mov si,pr_dig
+        add si,ax
+pn_int:
+        mov al,[es:si]
+        add al,'0'
+        call putc
+        dec si
+        cmp si,pr_dig+3
+        ja pn_int
         mov al,'.'
         call putc
-        mov ax,bx
-        mov dx,10000
-        mul dx
-        mov bx,256
-        div bx
-        mov bx,1000
-        xor dx,dx
-        div bx
+        jmp pn_frac
+pn_small:
+        mov al,'0'
+        call putc
+        mov al,'.'
+        call putc
+        mov al,4
+        sub al,[es:pr_cnt]
+        mov cl,al
+        xor ch,ch
+        jcxz pn_fracdigits
+pn_zeros:
+        mov al,'0'
+        call putc
+        loop pn_zeros
+pn_fracdigits:
+        xor ax,ax
+        mov al,[es:pr_cnt]
+        dec ax
+        mov si,pr_dig
+        add si,ax
+pn_fd:
+        mov al,[es:si]
         add al,'0'
         call putc
-        mov ax,dx
-        mov bx,100
-        xor dx,dx
-        div bx
+        dec si
+        cmp si,pr_dig
+        jae pn_fd
+        ret
+pn_frac:
+        mov al,[es:si]
         add al,'0'
         call putc
-        mov ax,dx
-        mov bx,10
+        dec si
+        cmp si,pr_dig
+        jae pn_frac
+        ret
+
+; Bignum helpers for pr_arr (32 bytes, little-endian).
+pr_shl1:
+        push cx
+        mov di,pr_arr
+        mov cx,32
+        clc
+pr_shl1_l:
+        rcl byte [es:di],1
+        inc di
+        loop pr_shl1_l
+        pop cx
+        ret
+pr_shr1:
+        push cx
+        mov di,pr_arr+31
+        mov cx,32
+        clc
+pr_shr1_l:
+        rcr byte [es:di],1
+        dec di
+        loop pr_shr1_l
+        pop cx
+        ret
+pr_iszero:
+        push di
+        mov di,pr_arr
+        mov cx,32
+        xor al,al
+pr_iz_l:
+        or al,[es:di]
+        inc di
+        loop pr_iz_l
+        test al,al
+        pop di
+        ret
+pr_div10:
+        push di
+        mov bp,10
+        mov di,pr_arr+31
+        mov cx,32
+        xor bx,bx
+pr_d10_l:
+        mov ah,bl
+        mov al,[es:di]
         xor dx,dx
-        div bx
-        add al,'0'
-        call putc
-        add dl,'0'
-        mov al,dl
-        call putc
+        div bp
+        mov [es:di],al
+        mov bx,dx
+        dec di
+        loop pr_d10_l
+        mov al,bl
+        pop di
+        ret
+
+; ------------------------------------------------------------------
+; Software floating point, mirroring FocalFloat.cs exactly.
+; Packed: 24-bit two's-complement mantissa (3 bytes, little-endian)
+; followed by an 8-bit two's-complement exponent. Working values are
+; unpacked into wa/wb: magnitude words at +0,+2,+4 (48-bit),
+; exponent (signed word) at +6, sign (0/1) at +8.
+; Errors set fp_err (1 overflow, 2 underflow, 3 divide-by-zero) and
+; leave fp_a alone; statement handlers report them.
+
+; fp_unpack: BX -> packed (ES), DI -> working (ES). Preserves SI.
+fp_unpack:
+        mov ax,[es:bx]
+        mov [es:di],ax
+        mov al,[es:bx+2]
+        xor ah,ah
+        mov [es:di+2],ax
+        xor ax,ax
+        mov [es:di+4],ax
+        mov byte [es:di+8],0
+        test byte [es:bx+2],0x80
+        jz fp_unpack_exp
+        mov byte [es:di+8],1
+        xor ax,ax
+        sub ax,[es:di]
+        mov [es:di],ax
+        mov al,0
+        sbb al,[es:di+2]
+        mov [es:di+2],al
+fp_unpack_exp:
+        mov al,[es:bx+3]
+        cbw
+        mov [es:di+6],ax
+        ret
+
+; fp_pack: normalize wa and store the packed result in fp_a.
+fp_pack:
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jnz fp_pack_nz
+        xor ax,ax
+        mov [es:fp_a],ax
+        mov [es:fp_a+2],ax
+        ret
+fp_pack_nz:
+        mov ax,0x003F
+        cmp byte [es:wa+8],0
+        je fp_pack_lim
+        mov ax,0x0040
+fp_pack_lim:
+        mov [es:fp_lim],ax
+        mov ax,[es:wa]
+        mov [es:fp_t],ax
+        mov ax,[es:wa+2]
+        mov [es:fp_t+2],ax
+        mov ax,[es:wa+4]
+        mov [es:fp_t+4],ax
+        xor dx,dx
+fp_pack_count:
+        mov ax,[es:fp_t+4]
+        test ax,ax
+        jnz fp_pack_shift1
+        mov ax,[es:fp_t+2]
+        cmp ax,[es:fp_lim]
+        ja fp_pack_shift1
+        jb fp_pack_round
+        cmp byte [es:wa+8],0
+        je fp_pack_round
+        cmp word [es:fp_t],0
+        jne fp_pack_shift1
+        jmp fp_pack_round
+fp_pack_shift1:
+        shr word [es:fp_t+4],1
+        rcr word [es:fp_t+2],1
+        rcr word [es:fp_t],1
+        inc dx
+        jmp fp_pack_count
+fp_pack_round:
+        test dx,dx
+        jne tr_b1
+        jmp fp_pack_left
+tr_b1:
+        mov [es:fp_sh],dx
+        dec dx
+        jz fp_pack_lastbit
+fp_pack_shloop:
+        shr word [es:wa+4],1
+        rcr word [es:wa+2],1
+        rcr word [es:wa],1
+        dec dx
+        jnz fp_pack_shloop
+fp_pack_lastbit:
+        mov cl,[es:wa]
+        and cl,1
+        shr word [es:wa+4],1
+        rcr word [es:wa+2],1
+        rcr word [es:wa],1
+        test cl,cl
+        jz fp_pack_adj
+        add word [es:wa],1
+        adc word [es:wa+2],0
+        adc word [es:wa+4],0
+fp_pack_adj:
+        mov ax,[es:fp_sh]
+        add [es:wa+6],ax
+        mov ax,[es:wa+4]
+        test ax,ax
+        jnz fp_pack_over1
+        mov ax,[es:wa+2]
+        cmp ax,[es:fp_lim]
+        ja fp_pack_over1
+        jb fp_pack_left
+        cmp byte [es:wa+8],0
+        je fp_pack_left
+        cmp word [es:wa],0
+        je fp_pack_left
+fp_pack_over1:
+        shr word [es:wa+4],1
+        rcr word [es:wa+2],1
+        rcr word [es:wa],1
+        inc word [es:wa+6]
+fp_pack_left:
+        mov ax,[es:wa+4]
+        test ax,ax
+        jnz fp_pack_range
+        mov ax,[es:wa+2]
+        cmp ax,0x0020
+        jae fp_pack_range
+        shl word [es:wa],1
+        rcl word [es:wa+2],1
+        rcl word [es:wa+4],1
+        dec word [es:wa+6]
+        jmp fp_pack_left
+fp_pack_range:
+        mov ax,[es:wa+6]
+        cmp ax,127
+        jg fp_pack_ovf
+        cmp ax,-128
+        jl fp_pack_unf
+        cmp byte [es:wa+8],0
+        je fp_pack_store
+        xor ax,ax
+        sub ax,[es:wa]
+        mov [es:wa],ax
+        mov al,0
+        sbb al,[es:wa+2]
+        mov [es:wa+2],al
+fp_pack_store:
+        mov ax,[es:wa]
+        mov [es:fp_a],ax
+        mov al,[es:wa+2]
+        mov [es:fp_a+2],al
+        mov al,[es:wa+6]
+        mov [es:fp_a+3],al
+        ret
+fp_pack_ovf:
+        mov byte [es:fp_err],1
+        ret
+fp_pack_unf:
+        mov byte [es:fp_err],2
+        ret
+
+; fp_add / fp_sub: fp_a = fp_a + fp_b, fp_a = fp_a - fp_b.
+fp_add:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov bx,fp_b
+        mov di,wb
+        call fp_unpack
+        jmp fp_add_core
+fp_sub:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov bx,fp_b
+        mov di,wb
+        call fp_unpack
+        xor byte [es:wb+8],1
+        jmp fp_add_core
+fp_add_core:
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jnz fp_add_a_nz
+        mov ax,[es:wb]
+        mov [es:wa],ax
+        mov ax,[es:wb+2]
+        mov [es:wa+2],ax
+        mov ax,[es:wb+4]
+        mov [es:wa+4],ax
+        mov ax,[es:wb+6]
+        mov [es:wa+6],ax
+        mov al,[es:wb+8]
+        mov [es:wa+8],al
+        jmp fp_pack
+fp_add_a_nz:
+        mov ax,[es:wb]
+        or ax,[es:wb+2]
+        or ax,[es:wb+4]
+        jne tr_c1
+        jmp fp_pack
+tr_c1:
+        mov ax,[es:wa+6]
+        cmp ax,[es:wb+6]
+        jge fp_add_ordered
+        mov ax,[es:wa]
+        mov [es:fp_t],ax
+        mov ax,[es:wa+2]
+        mov [es:fp_t+2],ax
+        mov ax,[es:wa+4]
+        mov [es:fp_t+4],ax
+        mov ax,[es:wa+6]
+        mov [es:fp_t+6],ax
+        mov al,[es:wa+8]
+        mov [es:fp_t+8],al
+        mov ax,[es:wb]
+        mov [es:wa],ax
+        mov ax,[es:wb+2]
+        mov [es:wa+2],ax
+        mov ax,[es:wb+4]
+        mov [es:wa+4],ax
+        mov ax,[es:wb+6]
+        mov [es:wa+6],ax
+        mov al,[es:wb+8]
+        mov [es:wa+8],al
+        mov ax,[es:fp_t]
+        mov [es:wb],ax
+        mov ax,[es:fp_t+2]
+        mov [es:wb+2],ax
+        mov ax,[es:fp_t+4]
+        mov [es:wb+4],ax
+        mov ax,[es:fp_t+6]
+        mov [es:wb+6],ax
+        mov al,[es:fp_t+8]
+        mov [es:wb+8],al
+fp_add_ordered:
+        mov ax,[es:wa+6]
+        sub ax,[es:wb+6]
+        cmp ax,24
+        jle tr_c2
+        jmp fp_pack
+tr_c2:
+        mov cx,ax
+        jcxz fp_add_aligned
+fp_add_shl:
+        shl word [es:wa],1
+        rcl word [es:wa+2],1
+        rcl word [es:wa+4],1
+        loop fp_add_shl
+fp_add_aligned:
+        mov ax,[es:wb+6]
+        mov [es:wa+6],ax
+        mov al,[es:wa+8]
+        cmp al,[es:wb+8]
+        jne fp_add_diff
+        mov ax,[es:wb]
+        add [es:wa],ax
+        mov ax,[es:wb+2]
+        adc [es:wa+2],ax
+        mov ax,[es:wb+4]
+        adc [es:wa+4],ax
+        jmp fp_pack
+fp_add_diff:
+        mov ax,[es:wa+4]
+        cmp ax,[es:wb+4]
+        ja fp_add_sub_b
+        jb fp_add_sub_a
+        mov ax,[es:wa+2]
+        cmp ax,[es:wb+2]
+        ja fp_add_sub_b
+        jb fp_add_sub_a
+        mov ax,[es:wa]
+        cmp ax,[es:wb]
+        ja fp_add_sub_b
+        jb fp_add_sub_a
+        xor ax,ax
+        mov [es:wa],ax
+        mov [es:wa+2],ax
+        mov [es:wa+4],ax
+        jmp fp_pack
+fp_add_sub_b:
+        mov ax,[es:wb]
+        sub [es:wa],ax
+        mov ax,[es:wb+2]
+        sbb [es:wa+2],ax
+        mov ax,[es:wb+4]
+        sbb [es:wa+4],ax
+        jmp fp_pack
+fp_add_sub_a:
+        mov ax,[es:wa]
+        sub [es:wb],ax
+        mov ax,[es:wa+2]
+        sbb [es:wb+2],ax
+        mov ax,[es:wa+4]
+        sbb [es:wb+4],ax
+        mov ax,[es:wb]
+        mov [es:wa],ax
+        mov ax,[es:wb+2]
+        mov [es:wa+2],ax
+        mov ax,[es:wb+4]
+        mov [es:wa+4],ax
+        mov al,[es:wb+8]
+        mov [es:wa+8],al
+        jmp fp_pack
+
+; fp_mul: fp_a = fp_a * fp_b.
+fp_mul:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov bx,fp_b
+        mov di,wb
+        call fp_unpack
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jz fp_mul_zero
+        mov ax,[es:wb]
+        or ax,[es:wb+2]
+        or ax,[es:wb+4]
+        jnz fp_mul_go
+fp_mul_zero:
+        xor ax,ax
+        mov [es:wa],ax
+        mov [es:wa+2],ax
+        mov [es:wa+4],ax
+        jmp fp_pack
+fp_mul_go:
+        mov al,[es:wa+8]
+        xor al,[es:wb+8]
+        mov [es:wa+8],al
+        mov ax,[es:wb+6]
+        add [es:wa+6],ax
+        xor ax,ax
+        mov [es:fp_t],ax
+        mov [es:fp_t+2],ax
+        mov [es:fp_t+4],ax
+        mov ax,[es:wa]
+        mov bx,[es:wb]
+        mul bx
+        mov [es:fp_t],ax
+        mov [es:fp_t+2],dx
+        mov ax,[es:wa]
+        mov bx,[es:wb+2]
+        mul bx
+        add [es:fp_t+2],ax
+        adc [es:fp_t+4],dx
+        mov ax,[es:wa+2]
+        mov bx,[es:wb]
+        mul bx
+        add [es:fp_t+2],ax
+        adc [es:fp_t+4],dx
+        mov ax,[es:wa+2]
+        mov bx,[es:wb+2]
+        mul bx
+        add [es:fp_t+4],ax
+        mov ax,[es:fp_t]
+        mov [es:wa],ax
+        mov ax,[es:fp_t+2]
+        mov [es:wa+2],ax
+        mov ax,[es:fp_t+4]
+        mov [es:wa+4],ax
+        jmp fp_pack
+
+; fp_div: fp_a = fp_a / fp_b, quotient rounded (never truncated).
+fp_div:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov bx,fp_b
+        mov di,wb
+        call fp_unpack
+        mov ax,[es:wb]
+        or ax,[es:wb+2]
+        or ax,[es:wb+4]
+        jnz fp_div_nz
+        mov byte [es:fp_err],3
+        ret
+fp_div_nz:
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jne tr_c3
+        jmp fp_pack
+tr_c3:
+        mov al,[es:wa+8]
+        xor al,[es:wb+8]
+        mov [es:wa+8],al
+        mov ax,[es:wa+6]
+        sub ax,[es:wb+6]
+        sub ax,22
+        mov [es:wa+6],ax
+        mov ax,[es:wa]
+        mov [es:fp_num],ax
+        mov ax,[es:wa+2]
+        mov [es:fp_num+2],ax
+        mov ax,[es:wa+4]
+        mov [es:fp_num+4],ax
+        mov cx,22
+fp_div_shl:
+        shl word [es:fp_num],1
+        rcl word [es:fp_num+2],1
+        rcl word [es:fp_num+4],1
+        loop fp_div_shl
+        xor ax,ax
+        mov [es:fp_rem],ax
+        mov [es:fp_rem+2],ax
+        mov [es:fp_quo],ax
+        mov [es:fp_quo+2],ax
+        mov cx,48
+fp_div_loop:
+        shl word [es:fp_num],1
+        rcl word [es:fp_num+2],1
+        rcl word [es:fp_num+4],1
+        rcl word [es:fp_rem],1
+        rcl word [es:fp_rem+2],1
+        shl word [es:fp_quo],1
+        rcl word [es:fp_quo+2],1
+        mov ax,[es:fp_rem+2]
+        cmp ax,[es:wb+2]
+        ja fp_div_sub
+        jb fp_div_next
+        mov ax,[es:fp_rem]
+        cmp ax,[es:wb]
+        jb fp_div_next
+fp_div_sub:
+        mov ax,[es:wb]
+        sub [es:fp_rem],ax
+        mov ax,[es:wb+2]
+        sbb [es:fp_rem+2],ax
+        or word [es:fp_quo],1
+fp_div_next:
+        loop fp_div_loop
+        mov ax,[es:fp_rem]
+        mov bx,[es:fp_rem+2]
+        shl ax,1
+        rcl bx,1
+        jc fp_div_roundup
+        cmp bx,[es:wb+2]
+        ja fp_div_roundup
+        jb fp_div_noround
+        cmp ax,[es:wb]
+        jb fp_div_noround
+fp_div_roundup:
+        add word [es:fp_quo],1
+        adc word [es:fp_quo+2],0
+fp_div_noround:
+        mov ax,[es:fp_quo]
+        mov [es:wa],ax
+        mov ax,[es:fp_quo+2]
+        mov [es:wa+2],ax
+        xor ax,ax
+        mov [es:wa+4],ax
+        jmp fp_pack
+
+; fp_from_int: signed AX -> fp_a.
+fp_from_int:
+        mov byte [es:wa+8],0
+        test ax,ax
+        jns fp_fi_pos
+        mov byte [es:wa+8],1
+        neg ax
+fp_fi_pos:
+        mov [es:wa],ax
+        xor ax,ax
+        mov [es:wa+2],ax
+        mov [es:wa+4],ax
+        mov [es:wa+6],ax
+        jmp fp_pack
+
+; fp_negate: fp_a = -fp_a, in place on the packed form.
+fp_negate:
+        mov al,[es:fp_a]
+        or al,[es:fp_a+1]
+        or al,[es:fp_a+2]
+        jz fp_neg_ret
+        xor ax,ax
+        sub ax,[es:fp_a]
+        mov [es:fp_a],ax
+        mov al,0
+        sbb al,[es:fp_a+2]
+        mov [es:fp_a+2],al
+fp_neg_ret:
+        ret
+
+; fp_swap: exchange fp_a and fp_b.
+fp_swap:
+        mov ax,[es:fp_a]
+        mov [es:fp_tmp],ax
+        mov ax,[es:fp_a+2]
+        mov [es:fp_tmp+2],ax
+        mov ax,[es:fp_b]
+        mov [es:fp_a],ax
+        mov ax,[es:fp_b+2]
+        mov [es:fp_a+2],ax
+        mov ax,[es:fp_tmp]
+        mov [es:fp_b],ax
+        mov ax,[es:fp_tmp+2]
+        mov [es:fp_b+2],ax
+        ret
+
+; fp_sign: AX = -1, 0 or +1, the FOCAL-69 classification of fp_a.
+fp_sign:
+        mov al,[es:fp_a]
+        or al,[es:fp_a+1]
+        or al,[es:fp_a+2]
+        jz fp_sign_zero
+        test byte [es:fp_a+2],0x80
+        jnz fp_sign_neg
+        mov ax,1
+        ret
+fp_sign_neg:
+        mov ax,-1
+        ret
+fp_sign_zero:
+        xor ax,ax
+        ret
+
+; fp_cmp: AX = -1, 0 or +1 for fp_a below, equal to, or above fp_b.
+fp_cmp:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov bx,fp_b
+        mov di,wb
+        call fp_unpack
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jnz fp_cmp_a_nz
+        mov ax,[es:wb]
+        or ax,[es:wb+2]
+        or ax,[es:wb+4]
+        jnz fp_cmp_a_zero
+        xor ax,ax
+        ret
+fp_cmp_a_zero:
+        cmp byte [es:wb+8],0
+        jne fp_cmp_pos1
+        mov ax,-1
+        ret
+fp_cmp_pos1:
+        mov ax,1
+        ret
+fp_cmp_a_nz:
+        mov ax,[es:wb]
+        or ax,[es:wb+2]
+        or ax,[es:wb+4]
+        jnz fp_cmp_both
+        cmp byte [es:wa+8],0
+        jne fp_cmp_neg1
+        mov ax,1
+        ret
+fp_cmp_neg1:
+        mov ax,-1
+        ret
+fp_cmp_both:
+        mov al,[es:wa+8]
+        cmp al,[es:wb+8]
+        je fp_cmp_same
+        cmp byte [es:wa+8],0
+        jne fp_cmp_neg1
+        mov ax,1
+        ret
+fp_cmp_same:
+        mov ax,[es:wa+6]
+        cmp ax,[es:wb+6]
+        jg fp_cmp_gt
+        jl fp_cmp_lt
+        mov ax,[es:wa+4]
+        cmp ax,[es:wb+4]
+        ja fp_cmp_gt
+        jb fp_cmp_lt
+        mov ax,[es:wa+2]
+        cmp ax,[es:wb+2]
+        ja fp_cmp_gt
+        jb fp_cmp_lt
+        mov ax,[es:wa]
+        cmp ax,[es:wb]
+        ja fp_cmp_gt
+        jb fp_cmp_lt
+        xor ax,ax
+        ret
+fp_cmp_gt:
+        mov ax,1
+        jmp fp_cmp_sign
+fp_cmp_lt:
+        mov ax,-1
+fp_cmp_sign:
+        cmp byte [es:wa+8],0
+        je fp_cmp_ret
+        neg ax
+fp_cmp_ret:
+        ret
+
+; fp_report_error: print the message for fp_err, clear it, and abort
+; any running program (the ruling: errors return to the * prompt).
+fp_report_error:
+        mov al,[es:fp_err]
+        cmp al,1
+        je fp_err_ovf
+        cmp al,2
+        je fp_err_unf
+        cmp al,3
+        je fp_err_div0
+        ret
+fp_err_ovf:
+        mov si,ovf_msg
+        jmp fp_err_print
+fp_err_unf:
+        mov si,unf_msg
+        jmp fp_err_print
+fp_err_div0:
+        mov si,divzero_msg
+fp_err_print:
+        call puts
+        mov byte [es:fp_err],0
+        mov byte [es:program_abort],1
         ret
 
 ; Store or replace a numbered line. Records are fixed-size for V0.2:
@@ -368,6 +1171,7 @@ store_done:
         ret
 
 parse_line_number:
+        call skip_spaces
         xor ax,ax
 line_digits:
         mov dl,[es:si]
@@ -443,41 +1247,57 @@ execute_buffer:
         cmp byte [es:buffer],'S'
         jne execute_type
         cmp byte [es:buffer+1],'E'
-        jne execute_error
+        je tr_d1
+        jmp execute_error
+tr_d1:
         cmp byte [es:buffer+2],'T'
-        jne execute_error
+        je tr_d2
+        jmp execute_error
+tr_d2:
         call do_set
         ret
 execute_type:
         cmp byte [es:buffer],'T'
         jne execute_ask
         cmp byte [es:buffer+1],'Y'
-        jne execute_error
+        je tr_d3
+        jmp execute_error
+tr_d3:
         cmp byte [es:buffer+2],'P'
-        jne execute_error
+        je tr_d4
+        jmp execute_error
+tr_d4:
         call do_type
         ret
 execute_ask:
         cmp byte [es:buffer],'A'
         jne execute_if
         cmp byte [es:buffer+1],'S'
-        jne execute_error
+        je tr_d5
+        jmp execute_error
+tr_d5:
         cmp byte [es:buffer+2],'K'
-        jne execute_error
+        je tr_d6
+        jmp execute_error
+tr_d6:
         call do_ask
         ret
 execute_if:
         cmp byte [es:buffer],'I'
         jne execute_go
         cmp byte [es:buffer+1],'F'
-        jne execute_error
+        je tr_d7
+        jmp execute_error
+tr_d7:
         call do_if
         ret
 execute_go:
         cmp byte [es:buffer],'G'
         jne execute_do
         cmp byte [es:buffer+1],'O'
-        jne execute_error
+        je tr_d8
+        jmp execute_error
+tr_d8:
         cmp byte [es:buffer+2],0
         je execute_run
         call do_goto
@@ -539,14 +1359,23 @@ do_ask:
         sub al,'A'
         xor ah,ah
         shl ax,1
+        shl ax,1
         mov [es:ask_var],ax
         mov si,ask_prompt
         call puts
         call readline
         mov si,buffer
         call parse_expr
+        cmp byte [es:fp_err],0
+        jne ask_fp_error
         mov bx,[es:ask_var]
+        mov ax,[es:fp_a]
         mov [es:vars+bx],ax
+        mov ax,[es:fp_a+2]
+        mov [es:vars+bx+2],ax
+        ret
+ask_fp_error:
+        call fp_report_error
         ret
 
 do_goto:
@@ -560,13 +1389,15 @@ do_do:
         mov si,buffer+2
         call parse_line_number
         mov bl,[es:call_depth]
-        xor bh,bh
-        shl bx,1
         cmp bl,8
         jae do_error
+        push ax
+        xor bh,bh
+        shl bx,1
         mov ax,[es:current_line]
         mov [es:call_stack+bx],ax
         inc byte [es:call_depth]
+        pop ax
         dec ax
         mov [es:current_line],ax
         ret
@@ -593,8 +1424,12 @@ do_quit:
 do_if:
         mov si,buffer+2
         call parse_expr
+        cmp byte [es:fp_err],0
+        jne if_fp_error
         call skip_spaces
-        cmp ax,0
+        mov al,[es:fp_a]
+        or al,[es:fp_a+1]
+        or al,[es:fp_a+2]
         je do_if_done
         cmp byte [es:si],','
         jne do_if_done
@@ -608,6 +1443,9 @@ if_copy:
         cmp al,0
         jne if_copy
         call execute_buffer
+if_fp_error:
+        call fp_report_error
+        ret
 do_if_done:
         ret
 
@@ -624,38 +1462,71 @@ do_for:
         sub al,'A'
         xor ah,ah
         shl ax,1
+        shl ax,1
         mov [es:for_var],ax
-        mov bx,ax
         inc si
         call skip_spaces
         cmp byte [es:si],'='
-        jne do_error
+        je tr_e1
+        jmp do_error
+tr_e1:
         inc si
         call parse_expr
+        cmp byte [es:fp_err],0
+        je tr_e2
+        jmp for_fp_error
+tr_e2:
         mov bx,[es:for_var]
+        mov ax,[es:fp_a]
         mov [es:vars+bx],ax
+        mov ax,[es:fp_a+2]
+        mov [es:vars+bx+2],ax
         call skip_spaces
         cmp byte [es:si],','
-        jne do_error
+        je tr_e3
+        jmp do_error
+tr_e3:
         inc si
         call parse_expr
+        cmp byte [es:fp_err],0
+        je tr_e4
+        jmp for_fp_error
+tr_e4:
+        mov ax,[es:fp_a]
         mov [es:for_inc],ax
+        mov ax,[es:fp_a+2]
+        mov [es:for_inc+2],ax
         call skip_spaces
         cmp byte [es:si],','
         je for_three_args
-        ; Two-argument form: FOR A=start,limit (increment defaults to 1).
         mov ax,[es:for_inc]
         mov [es:for_limit],ax
-        mov word [es:for_inc],256
+        mov ax,[es:for_inc+2]
+        mov [es:for_limit+2],ax
+        mov ax,1
+        call fp_from_int
+        mov ax,[es:fp_a]
+        mov [es:for_inc],ax
+        mov ax,[es:fp_a+2]
+        mov [es:for_inc+2],ax
         jmp for_args_done
 for_three_args:
         inc si
         call parse_expr
+        cmp byte [es:fp_err],0
+        je tr_e5
+        jmp for_fp_error
+tr_e5:
+        mov ax,[es:fp_a]
         mov [es:for_limit],ax
+        mov ax,[es:fp_a+2]
+        mov [es:for_limit+2],ax
 for_args_done:
         call skip_spaces
         cmp byte [es:si],0
-        je for_done
+        jne tr_e6
+        jmp for_done
+tr_e6:
         mov di,for_body
 for_copy:
         mov al,[es:si]
@@ -676,21 +1547,61 @@ for_load:
         jne for_load
         call execute_buffer
         cmp byte [es:program_abort],0
-        jne for_done
+        je tr_e7
+        jmp for_done
+tr_e7:
         mov bx,[es:for_var]
         mov ax,[es:vars+bx]
-        add ax,[es:for_inc]
+        mov [es:fp_a],ax
+        mov ax,[es:vars+bx+2]
+        mov [es:fp_a+2],ax
+        mov ax,[es:for_inc]
+        mov [es:fp_b],ax
+        mov ax,[es:for_inc+2]
+        mov [es:fp_b+2],ax
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne for_fp_error
+        mov bx,[es:for_var]
+        mov ax,[es:fp_a]
         mov [es:vars+bx],ax
-        cmp word [es:for_inc],0
+        mov ax,[es:fp_a+2]
+        mov [es:vars+bx+2],ax
+        mov ax,[es:for_inc]
+        mov [es:fp_a],ax
+        mov ax,[es:for_inc+2]
+        mov [es:fp_a+2],ax
+        call fp_sign
+        cmp ax,0
         je for_done
+        push ax
+        mov bx,[es:for_var]
+        mov ax,[es:vars+bx]
+        mov [es:fp_a],ax
+        mov ax,[es:vars+bx+2]
+        mov [es:fp_a+2],ax
+        mov ax,[es:for_limit]
+        mov [es:fp_b],ax
+        mov ax,[es:for_limit+2]
+        mov [es:fp_b+2],ax
+        call fp_cmp
+        pop bx
+        cmp bx,0
         jg for_positive
-        cmp ax,[es:for_limit]
-        jge for_loop
+        cmp ax,0
+        jl tr_e8
+        jmp for_loop
+tr_e8:
         jmp for_done
 for_positive:
-        cmp ax,[es:for_limit]
-        jle for_loop
+        cmp ax,0
+        jg tr_e9
+        jmp for_loop
+tr_e9:
 for_done:
+        ret
+for_fp_error:
+        call fp_report_error
         ret
 
 write_program:
@@ -788,6 +1699,8 @@ ask_prompt: db '? ',0
 ok_msg:   db 0x0D,0x0A,0
 err_msg:  db '?',0x0D,0x0A,0
 divzero_msg: db '?DIV0',0x0D,0x0A,0
+ovf_msg:  db '?OVF',0x0D,0x0A,0
+unf_msg:  db '?UNF',0x0D,0x0A,0
 
 ; RAM addresses (DS is ROM; ES is zero/RAM).
 buffer       equ 0x0200
@@ -803,8 +1716,23 @@ call_depth   equ 0x1B0B
 call_stack   equ 0x1B0C
 for_var      equ 0x1B1C
 for_inc      equ 0x1B1E
-for_limit    equ 0x1B20
+for_limit    equ 0x1B22
 for_body     equ 0x1B30
+fp_a         equ 0x2200
+fp_b         equ 0x2204
+fp_err       equ 0x2208
+fp_sh        equ 0x220A
+fp_tmp       equ 0x220C
+fp_lim       equ 0x2210
+wa           equ 0x2220
+wb           equ 0x2230
+fp_t         equ 0x2240
+fp_num       equ 0x2250
+fp_rem       equ 0x2258
+fp_quo       equ 0x2260
+pr_arr       equ 0x2270
+pr_dig       equ 0x22A0
+pr_cnt       equ 0x22E0
 
 times 0xFFF0-($-$$) db 0xFF
         db 0xEA

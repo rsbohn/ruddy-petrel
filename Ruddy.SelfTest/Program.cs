@@ -18,21 +18,61 @@ void Check(bool ok, string name)
     if (!ok) failures++;
 }
 
-// M5.2 reference arithmetic checks. These exercise the representation used
-// while the equivalent routines are being moved into the ROM evaluator.
+// M5.2 reference arithmetic checks. The reference is the ROM's spec;
+// the C# double sweep below is its second witness (ruling, 2026-12-04).
 {
-    var half = FocalFloat.FromInt(1) / FocalFloat.FromInt(2);
-    var result = (FocalFloat.FromInt(1) / FocalFloat.FromInt(2)) +
-                 (FocalFloat.FromInt(1) / FocalFloat.FromInt(4));
+    FocalFloat F(int n) => FocalFloat.FromInt(n);
+    var half = F(1) / F(2);
     Check(Math.Abs(half.ToDouble() - 0.5) < 0.00001, "FocalFloat division 1/2");
     Check(FocalFloat.Unpack(half.Pack()).Equals(half), "FocalFloat packed representation round-trip");
-    Check(Math.Abs(result.ToDouble() - 0.75) < 0.00001, "FocalFloat add 1/2+1/4");
-    Check(Math.Abs((FocalFloat.FromInt(3) * FocalFloat.FromInt(7)).ToDouble() - 21) < 0.00001,
-          "FocalFloat multiplication");
+    Check(Math.Abs(((F(1) / F(2)) + (F(1) / F(4))).ToDouble() - 0.75) < 0.00001, "FocalFloat add 1/2+1/4");
+    Check(Math.Abs((F(3) * F(7)).ToDouble() - 21) < 0.00001, "FocalFloat multiplication");
+    Check((F(1) / F(3)).Equals(FocalFloat.FromDouble(1.0 / 3.0)), "FocalFloat division rounds 1/3");
+    Check((F(2) / F(3)).Equals(FocalFloat.FromDouble(2.0 / 3.0)), "FocalFloat division rounds 2/3");
+    Check((F(5) / F(7)).Equals(FocalFloat.FromDouble(5.0 / 7.0)), "FocalFloat division rounds 5/7");
+    var big = FocalFloat.FromDouble(Math.Pow(2, 100));
+    var small = FocalFloat.FromDouble(Math.Pow(2, -100));
+    Check((big + small).Equals(big), "FocalFloat absorption 2^100 + 2^-100");
+    Check((big - small).Equals(big), "FocalFloat absorption 2^100 - 2^-100");
+    Check(F(0).Sign == 0 && F(7).Sign == 1 && (F(0) - F(7)).Sign == -1, "FocalFloat sign classification");
     bool overflow = false;
     try { _ = FocalFloat.FromDouble(double.MaxValue); } catch (OverflowException) { overflow = true; }
     Check(overflow, "FocalFloat overflow is reported");
+    bool divZero = false;
+    try { _ = F(1) / F(0); } catch (DivideByZeroException) { divZero = true; }
+    Check(divZero, "FocalFloat divide-by-zero is reported");
+    bool mulOverflow = false;
+    try { _ = big * big; } catch (OverflowException) { mulOverflow = true; }
+    Check(mulOverflow, "FocalFloat multiply overflow is reported");
+    var rng = new Random(20261204);
+    int sweepFailures = 0;
+    for (int i = 0; i < 2000; i++)
+    {
+        double x = (rng.NextDouble() * 2 - 1) * Math.Pow(10, rng.Next(-12, 13));
+        double y = (rng.NextDouble() * 2 - 1) * Math.Pow(10, rng.Next(-12, 13));
+        if (x == 0 || y == 0) continue;
+        var fx = FocalFloat.FromDouble(x);
+        var fy = FocalFloat.FromDouble(y);
+        // Add/sub tolerance scales with the operands: cancellation makes
+        // the difference far smaller than the values that produced it.
+        (FocalFloat r, double want, double scale)[] cases =
+        {
+            (fx + fy, x + y, Math.Max(Math.Abs(x), Math.Abs(y))),
+            (fx - fy, x - y, Math.Max(Math.Abs(x), Math.Abs(y))),
+            (fx * fy, x * y, Math.Abs(x * y)),
+            (fx / fy, x / y, Math.Abs(x / y)),
+        };
+        foreach (var (r, want, scale) in cases)
+        {
+            double got = r.ToDouble();
+            double tol = scale * 1e-6 + 1e-30;
+            if (Math.Abs(got - want) > tol) sweepFailures++;
+        }
+        if (!FocalFloat.Unpack(fx.Pack()).Equals(fx)) sweepFailures++;
+    }
+    Check(sweepFailures == 0, "FocalFloat double-witness sweep (2000 pairs, 4 ops + pack round-trips)");
 }
+
 
 (Machine m, StringBuilder transcript, MemoryStream ptpOut) NewMachine(byte[] tape, string consoleInput)
 {
