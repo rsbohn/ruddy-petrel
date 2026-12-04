@@ -183,5 +183,107 @@ int RunToHalt(Machine m, int budget = 5_000_000)
     Check(m.ReadByte(0x1234) == 0, "BOOT clears RAM");
 }
 
+
+// --- M5.4: FOCAL function battery against the live ROM ---
+// Drives the FOCAL ROM in the emulator: feeds command lines, waits
+// for the '* ' prompt, and compares printed values against the
+// double-math oracle within series tolerance (the ROM's packed
+// series are not bit-exact; 4-decimal TYPE output quantizes too).
+if (args.Length > 1)
+{
+    byte[] focalRom = File.ReadAllBytes(args[1]);
+    var m = new Machine();
+    m.LoadRom(focalRom);
+    var sb = new StringBuilder();
+    m.Console.Output = b => sb.Append((char)b);
+    int mark = 0;
+    void RunUntilPrompt()
+    {
+        int steps = 0;
+        while (steps < 4_000_000)
+        {
+            m.Cpu.Run(2000);
+            steps += 2000;
+            string s = sb.ToString();
+            int idx = s.IndexOf("* ", mark, StringComparison.Ordinal);
+            if (idx >= 0) { mark = idx + 2; return; }
+        }
+        throw new InvalidOperationException("FOCAL prompt never returned");
+    }
+    string Eval(string cmd)
+    {
+        int start = sb.Length;
+        m.Console.FeedInput(cmd + "\r");
+        RunUntilPrompt();
+        return sb.ToString().Substring(start);
+    }
+    double EvalNumber(string expr)
+    {
+        string outp = Eval("TYPE " + expr);
+        int nl = outp.IndexOf((char)10);
+        if (nl >= 0) outp = outp.Substring(nl + 1); // skip the echoed input line
+        var match = System.Text.RegularExpressions.Regex.Match(outp, @"-?\d+\.\d{4}");
+        if (!match.Success) throw new InvalidOperationException($"no number in reply to {expr}: {outp}");
+        return double.Parse(match.Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    void CheckFn(string expr, double want)
+    {
+        double got = EvalNumber(expr);
+        double tol = 0.00006 + Math.Abs(want) * 1e-5;
+        Check(Math.Abs(got - want) <= tol, $"FOCAL {expr} = {got} (want {want})");
+    }
+    RunUntilPrompt(); // banner + first prompt
+    CheckFn("FABS(-3.5)", 3.5);
+    CheckFn("FABS(2.25)", 2.25);
+    CheckFn("FSQT(2)", Math.Sqrt(2));
+    CheckFn("FSQT(0)", 0);
+    CheckFn("FSQT(100)", 10);
+    CheckFn("FSQT(0.25)", 0.5);
+    CheckFn("FSQT(12345)", Math.Sqrt(12345));
+    CheckFn("FSIN(0)", 0);
+    CheckFn("FSIN(0.5)", Math.Sin(0.5));
+    CheckFn("FSIN(1)", Math.Sin(1));
+    CheckFn("FSIN(-1)", Math.Sin(-1));
+    CheckFn("FSIN(100)", Math.Sin(100));
+    CheckFn("FSIN(3)", Math.Sin(3));
+    CheckFn("FCOS(0)", 1);
+    CheckFn("FCOS(1)", Math.Cos(1));
+    CheckFn("FCOS(3.14159265)", -1);
+    CheckFn("FCOS(-2)", Math.Cos(-2));
+    CheckFn("FCOS(50)", Math.Cos(50));
+    CheckFn("FATN(0)", 0);
+    CheckFn("FATN(1)", Math.Atan(1));
+    CheckFn("FATN(0.5)", Math.Atan(0.5));
+    CheckFn("FATN(-2)", Math.Atan(-2));
+    CheckFn("FATN(10)", Math.Atan(10));
+    CheckFn("FEXP(0)", 1);
+    CheckFn("FEXP(1)", Math.E);
+    CheckFn("FEXP(-1)", Math.Exp(-1));
+    CheckFn("FEXP(0.5)", Math.Exp(0.5));
+    CheckFn("FEXP(10)", Math.Exp(10));
+    CheckFn("FEXP(-10)", Math.Exp(-10));
+    CheckFn("FLOG(1)", 0);
+    CheckFn("FLOG(2.718281828)", 1);
+    CheckFn("FLOG(10)", Math.Log(10));
+    CheckFn("FLOG(0.5)", Math.Log(0.5));
+    CheckFn("FLOG(12345)", Math.Log(12345));
+    CheckFn("FLOG(0.001)", Math.Log(0.001));
+    CheckFn("FSQT(FABS(-16))", 4);
+    CheckFn("FSIN(0.5)+FCOS(0.5)", Math.Sin(0.5) + Math.Cos(0.5));
+    CheckFn("FLOG(FEXP(2.5))", 2.5);
+    Eval("SET A=FSQT(2)");
+    CheckFn("A*A", 2);
+    Check(Eval("TYPE FSQT(-1)").Contains("?DOM"), "FOCAL FSQT(-1) reports ?DOM");
+    Check(Eval("TYPE FLOG(0)").Contains("?DOM"), "FOCAL FLOG(0) reports ?DOM");
+    Check(Eval("TYPE FLOG(-2)").Contains("?DOM"), "FOCAL FLOG(-2) reports ?DOM");
+    Check(Eval("TYPE FEXP(200)").Contains("?OVF"), "FOCAL FEXP(200) reports ?OVF");
+    Eval("10 TYPE FSQT(-1)");
+    Eval("20 TYPE 9");
+    string goOut = Eval("GO");
+    Check(goOut.Contains("?DOM") && !goOut.Contains("9.0000"),
+        "FOCAL ?DOM aborts a running program (line 20 never runs)");
+}
+
+
 Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
 return failures == 0 ? 0 : 1;

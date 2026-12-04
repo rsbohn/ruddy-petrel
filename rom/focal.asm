@@ -1,5 +1,6 @@
 ; Ruddy Petrel FOCAL/86 V0.1
-; Prompt, SET, TYPE, and expressions (+ - * /, parentheses).
+; Prompt, SET, TYPE, expressions (+ - * /, parentheses), and the
+; M5.4 functions FABS, FSQT, FSIN, FCOS, FATN, FEXP, FLOG.
 ; Values are packed software floats (24-bit mantissa + 8-bit exponent),
 ; displayed with four decimal places, rounded. See FocalFloat.cs.
         bits 16
@@ -250,6 +251,10 @@ factor_number:
         call parse_number
         ret
 factor_variable:
+        cmp al,'F'
+        jne factor_var_real
+        jmp factor_try_func
+factor_var_real:
         cmp al,'A'
         jb factor_zero
         cmp al,'Z'
@@ -1239,6 +1244,8 @@ fp_report_error:
         je fp_err_unf
         cmp al,3
         je fp_err_div0
+        cmp al,4
+        je fp_err_dom
         ret
 fp_err_ovf:
         mov si,ovf_msg
@@ -1248,6 +1255,9 @@ fp_err_unf:
         jmp fp_err_print
 fp_err_div0:
         mov si,divzero_msg
+        jmp fp_err_print
+fp_err_dom:
+        mov si,dom_msg
 fp_err_print:
         call puts
         mov byte [es:fp_err],0
@@ -1831,6 +1841,774 @@ err_msg:  db '?',0x0D,0x0A,0
 divzero_msg: db '?DIV0',0x0D,0x0A,0
 ovf_msg:  db '?OVF',0x0D,0x0A,0
 unf_msg:  db '?UNF',0x0D,0x0A,0
+dom_msg:  db '?DOM',0x0D,0x0A,0
+
+; ------------------------------------------------------------------
+; M5.4 math functions (rulings, Randall 2026-12-04: FOCAL-69 names,
+; radians, domain errors follow the M5.2 pattern -- print an error
+; and return to the * prompt, aborting any running program).
+; Error code 4 is ?DOM (FSQT of a negative, FLOG of zero or less).
+; Packed constants, computed from the FocalFloat format.
+fnc_half: db 0x00,0x00,0x20,0xEA
+fnc_one:  db 0x00,0x00,0x20,0xEB
+fnc_two:  db 0x00,0x00,0x20,0xEC
+fnc_pi:   db 0xF7,0x43,0x32,0xEC
+fnc_pi2:  db 0xF7,0x43,0x32,0xEB
+fnc_2pi:  db 0xF7,0x43,0x32,0xED
+fnc_ln2:  db 0x86,0x5C,0x2C,0xEA
+fn_names: db 'ABS','SQT','SIN','COS','ATN','EXP','LOG'
+sin_divs: dw 6,20,42,72,110,156
+cos_divs: dw 2,12,30,56,90,132
+
+; factor_try_func: SI -> 'F' in the input. If the next three letters
+; name a function and '(' follows, evaluate FNAME(expr) into fp_a and
+; return with SI past ')'. Otherwise fall through to the variable
+; path (a plain variable F, possibly followed by other letters).
+factor_try_func:
+        xor dx,dx
+ftf_loop:
+        mov bx,dx
+        shl bx,1
+        add bx,dx
+        add bx,fn_names
+        mov al,[es:si+1]
+        cmp al,[bx]
+        jne ftf_next
+        mov al,[es:si+2]
+        cmp al,[bx+1]
+        jne ftf_next
+        mov al,[es:si+3]
+        cmp al,[bx+2]
+        jne ftf_next
+        cmp byte [es:si+4],'('
+        jne factor_var_real
+        add si,5
+        push dx
+        call parse_expr
+        pop dx
+        mov [es:fn_id],dl
+        call skip_spaces
+        cmp byte [es:si],')'
+        jne ftf_call
+        inc si
+ftf_call:
+        cmp byte [es:fp_err],0
+        jne ftf_ret
+        mov al,[es:fn_id]
+        cmp al,0
+        jne ftf_1
+        jmp fn_abs
+ftf_1:
+        cmp al,1
+        jne ftf_2
+        jmp fn_sqrt
+ftf_2:
+        cmp al,2
+        jne ftf_3
+        jmp fn_sin
+ftf_3:
+        cmp al,3
+        jne ftf_4
+        jmp fn_cos
+ftf_4:
+        cmp al,4
+        jne ftf_5
+        jmp fn_atan
+ftf_5:
+        cmp al,5
+        jne ftf_6
+        jmp fn_exp
+ftf_6:
+        jmp fn_log
+ftf_ret:
+        ret
+ftf_next:
+        inc dx
+        cmp dx,7
+        jb ftf_loop
+        jmp factor_var_real
+
+; Packed-slot helpers. DI = RAM offset of the source/destination.
+fn_sta:
+        mov ax,[es:fp_a]
+        mov [es:di],ax
+        mov ax,[es:fp_a+2]
+        mov [es:di+2],ax
+        ret
+fn_lda:
+        mov ax,[es:di]
+        mov [es:fp_a],ax
+        mov ax,[es:di+2]
+        mov [es:fp_a+2],ax
+        ret
+fn_ldb:
+        mov ax,[es:di]
+        mov [es:fp_b],ax
+        mov ax,[es:di+2]
+        mov [es:fp_b+2],ax
+        ret
+; ROM-constant helpers. BX = ROM offset of the constant (DS).
+fn_ldca:
+        mov ax,[bx]
+        mov [es:fp_a],ax
+        mov ax,[bx+2]
+        mov [es:fp_a+2],ax
+        ret
+fn_ldcb:
+        mov ax,[bx]
+        mov [es:fp_b],ax
+        mov ax,[bx+2]
+        mov [es:fp_b+2],ax
+        ret
+
+; fn_to_int: AX = trunc(fp_a) toward zero, clamped to +/-30000.
+fn_to_int:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jnz fti_nz
+        xor ax,ax
+        ret
+fti_nz:
+        mov ax,[es:wa]
+        mov dx,[es:wa+2]
+        mov cx,[es:wa+6]
+        cmp cx,0
+        je fti_apply
+        jl fti_right
+        cmp cx,8
+        jg fti_clamp
+fti_shl:
+        shl ax,1
+        rcl dx,1
+        loop fti_shl
+        jmp fti_apply
+fti_right:
+        neg cx
+        cmp cx,31
+        ja fti_zero
+fti_shr:
+        shr dx,1
+        rcr ax,1
+        loop fti_shr
+fti_apply:
+        test dx,dx
+        jnz fti_clamp
+        cmp ax,30000
+        ja fti_clamp
+        jmp fti_sign
+fti_clamp:
+        mov ax,30000
+fti_sign:
+        cmp byte [es:wa+8],0
+        je fti_ret
+        neg ax
+fti_ret:
+        ret
+fti_zero:
+        xor ax,ax
+        ret
+
+fn_abs:
+        test byte [es:fp_a+2],0x80
+        jz fn_abs_ret
+        jmp fp_negate
+fn_abs_ret:
+        ret
+
+fn_sqrt:
+        call fp_sign
+        cmp ax,0
+        jl fsq_dom
+        je fsq_ret
+        jmp fn_sqrt_core
+fsq_dom:
+        mov byte [es:fp_err],4
+fsq_ret:
+        ret
+
+; fn_sqrt_core: fp_a = sqrt(fp_a), argument known >= 0.
+; Newton iteration from a halved-exponent first guess.
+fn_sqrt_core:
+        mov di,sq_x
+        call fn_sta
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov ax,[es:wa+6]
+        sar ax,1
+        mov [es:wa+6],ax
+        call fp_pack
+        cmp byte [es:fp_err],0
+        jne fsq_cret
+        mov di,sq_y
+        call fn_sta
+        mov byte [es:sq_cnt],24
+fsq_loop:
+        mov di,sq_x
+        call fn_lda
+        mov di,sq_y
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne fsq_cret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_t
+        call fn_lda
+        mov di,sq_y
+        call fn_ldb
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne fsq_cret
+        mov bx,fnc_half
+        call fn_ldcb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fsq_cret
+        mov ax,[es:fp_a]
+        cmp ax,[es:sq_y]
+        jne fsq_next
+        mov ax,[es:fp_a+2]
+        cmp ax,[es:sq_y+2]
+        je fsq_cret
+fsq_next:
+        mov di,sq_y
+        call fn_sta
+        dec byte [es:sq_cnt]
+        jz fsq_cret
+        jmp fsq_loop
+fsq_cret:
+        ret
+
+; FLOG: natural log. x = f * 2^E with f in [0.5,1); ln x = E*ln2 +
+; 2*(z + z^3/3 + z^5/5 + ...), z = (f-1)/(f+1), |z| <= 1/3.
+fn_log:
+        call fp_sign
+        cmp ax,0
+        jg flg_ok
+        mov byte [es:fp_err],4
+        ret
+flg_ok:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov ax,[es:wa+6]
+        add ax,22
+        mov [es:fn_k],ax
+        mov word [es:wa+6],-22
+        call fp_pack
+        mov di,fn_x
+        call fn_sta
+        mov di,fn_x
+        call fn_lda
+        mov bx,fnc_one
+        call fn_ldcb
+        call fp_add
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_x
+        call fn_lda
+        mov bx,fnc_one
+        call fn_ldcb
+        call fp_sub
+        mov di,fn_s
+        call fn_sta
+        mov di,fn_s
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne flg_ret
+        mov di,fn_y
+        call fn_sta
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_s
+        call fn_sta
+        mov di,fn_y
+        call fn_lda
+        mov di,fn_y
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne flg_ret
+        mov di,fn_u
+        call fn_sta
+        mov word [es:fn_n],3
+flg_loop:
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_u
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne flg_ret
+        mov di,fn_t
+        call fn_sta
+        mov ax,[es:fn_n]
+        call fp_from_int
+        mov di,fn_y
+        call fn_sta
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_y
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne flg_ret
+        mov di,fn_y
+        call fn_sta
+        mov di,fn_s
+        call fn_lda
+        mov di,fn_y
+        call fn_ldb
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne flg_ret
+        mov di,fn_s
+        call fn_sta
+        add word [es:fn_n],2
+        cmp word [es:fn_n],17
+        jg flg_tail
+        jmp flg_loop
+flg_tail:
+        mov di,fn_s
+        call fn_lda
+        mov bx,fnc_two
+        call fn_ldcb
+        call fp_mul
+        mov di,fn_s
+        call fn_sta
+        mov ax,[es:fn_k]
+        call fp_from_int
+        mov bx,fnc_ln2
+        call fn_ldcb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne flg_ret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_s
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_add
+flg_ret:
+        ret
+
+; FEXP: e^x. k = round(x/ln2), r = x - k*ln2 (|r| <= 0.35), Taylor
+; series for e^r, then scale by 2^k through the exponent.
+fn_exp:
+        mov di,fn_x
+        call fn_sta
+        mov bx,fnc_ln2
+        call fn_ldcb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        call fp_sign
+        cmp ax,0
+        jl fex_neg
+        mov bx,fnc_half
+        call fn_ldcb
+        call fp_add
+        jmp fex_k
+fex_neg:
+        mov bx,fnc_half
+        call fn_ldcb
+        call fp_sub
+fex_k:
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        call fn_to_int
+        mov [es:fn_k],ax
+        mov ax,[es:fn_k]
+        call fp_from_int
+        mov bx,fnc_ln2
+        call fn_ldcb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_sub
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        mov di,fn_x
+        call fn_sta
+        mov bx,fnc_one
+        call fn_ldca
+        mov di,fn_s
+        call fn_sta
+        mov di,fn_t
+        call fn_sta
+        mov word [es:fn_n],1
+fex_loop:
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_x
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        mov di,fn_t
+        call fn_sta
+        mov ax,[es:fn_n]
+        call fp_from_int
+        mov di,fn_y
+        call fn_sta
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_y
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_s
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne fex_ret
+        mov di,fn_s
+        call fn_sta
+        inc word [es:fn_n]
+        cmp word [es:fn_n],13
+        jg fex_scale
+        jmp fex_loop
+fex_scale:
+        mov bx,fn_s
+        mov di,wa
+        call fp_unpack
+        mov ax,[es:fn_k]
+        add [es:wa+6],ax
+        call fp_pack
+fex_ret:
+        ret
+
+fn_sin:
+        mov byte [es:fn_mode],0
+        jmp fn_trig
+fn_cos:
+        mov byte [es:fn_mode],1
+        jmp fn_trig
+
+; FSIN/FCOS: reduce mod 2pi, fold into [0, pi/2] tracking the sign,
+; then the Taylor series (radians, per the ruling).
+fn_trig:
+        mov byte [es:fn_sign],0
+        cmp byte [es:fn_mode],0
+        jne ftr_abs
+        call fp_sign
+        cmp ax,0
+        jge ftr_abs
+        mov byte [es:fn_sign],1
+ftr_abs:
+        test byte [es:fp_a+2],0x80
+        jz ftr_save
+        call fp_negate
+ftr_save:
+        mov di,fn_x
+        call fn_sta
+        mov bx,fnc_2pi
+        call fn_ldcb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        call fn_to_int
+        mov [es:fn_k],ax
+        mov ax,[es:fn_k]
+        call fp_from_int
+        mov bx,fnc_2pi
+        call fn_ldcb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_sub
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        mov di,fn_x
+        call fn_sta
+        mov byte [es:fn_flip],0
+        mov di,fn_x
+        call fn_lda
+        mov bx,fnc_pi
+        call fn_ldcb
+        call fp_cmp
+        cmp ax,0
+        jle ftr_q
+        call fp_sub
+        mov di,fn_x
+        call fn_sta
+        mov byte [es:fn_flip],1
+ftr_q:
+        mov di,fn_x
+        call fn_lda
+        mov bx,fnc_pi2
+        call fn_ldcb
+        call fp_cmp
+        cmp ax,0
+        jle ftr_series
+        mov di,fn_x
+        call fn_ldb
+        mov bx,fnc_pi
+        call fn_ldca
+        call fp_sub
+        mov di,fn_x
+        call fn_sta
+        cmp byte [es:fn_mode],1
+        jne ftr_series
+        xor byte [es:fn_flip],1
+ftr_series:
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_x
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        mov di,fn_u
+        call fn_sta
+        cmp byte [es:fn_mode],0
+        jne ftr_cos_init
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_s
+        call fn_sta
+        mov di,fn_t
+        call fn_sta
+        mov bx,sin_divs
+        jmp ftr_loop_init
+ftr_cos_init:
+        mov bx,fnc_one
+        call fn_ldca
+        mov di,fn_s
+        call fn_sta
+        mov di,fn_t
+        call fn_sta
+        mov bx,cos_divs
+ftr_loop_init:
+        mov [es:fn_tab],bx
+        mov byte [es:fn_cnt],6
+ftr_loop:
+        mov bx,[es:fn_tab]
+        mov ax,[bx]
+        call fp_from_int
+        mov di,fn_y
+        call fn_sta
+        add word [es:fn_tab],2
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_u
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        call fp_negate
+        mov di,fn_y
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_s
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne ftr_ret
+        mov di,fn_s
+        call fn_sta
+        dec byte [es:fn_cnt]
+        jz ftr_apply
+        jmp ftr_loop
+ftr_apply:
+        mov di,fn_s
+        call fn_lda
+        mov al,[es:fn_sign]
+        xor al,[es:fn_flip]
+        jz ftr_ret
+        call fp_negate
+ftr_ret:
+        ret
+
+; FATN: sign out, reciprocal reduction for x > 1, two half-angle
+; steps atan(a) = 2*atan(a/(1+sqrt(1+a^2))), then the Taylor series.
+fn_atan:
+        mov byte [es:fn_sign],0
+        call fp_sign
+        cmp ax,0
+        jge fat_save
+        mov byte [es:fn_sign],1
+        call fp_negate
+fat_save:
+        mov di,fn_x
+        call fn_sta
+        mov byte [es:fn_flip],0
+        mov bx,fnc_one
+        call fn_ldcb
+        call fp_cmp
+        cmp ax,0
+        jle fat_reduce
+        mov bx,fnc_one
+        call fn_ldca
+        mov di,fn_x
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_x
+        call fn_sta
+        mov byte [es:fn_flip],1
+fat_reduce:
+        mov byte [es:fn_cnt],2
+fat_ha:
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_x
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_u
+        call fn_sta
+        mov bx,fnc_one
+        call fn_ldca
+        mov di,fn_u
+        call fn_ldb
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        call fn_sqrt_core
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_t
+        call fn_sta
+        mov bx,fnc_one
+        call fn_ldcb
+        call fp_add
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_t
+        call fn_sta
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_t
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_x
+        call fn_sta
+        dec byte [es:fn_cnt]
+        jz fat_series
+        jmp fat_ha
+fat_series:
+        mov byte [es:fn_mode],1
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_x
+        call fn_ldb
+        call fp_mul
+        mov di,fn_u
+        call fn_sta
+        mov di,fn_x
+        call fn_lda
+        mov di,fn_s
+        call fn_sta
+        mov di,fn_t
+        call fn_sta
+        mov word [es:fn_n],3
+        mov byte [es:fn_cnt],5
+fat_sloop:
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_u
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_t
+        call fn_sta
+        mov ax,[es:fn_n]
+        call fp_from_int
+        mov di,fn_y
+        call fn_sta
+        mov di,fn_t
+        call fn_lda
+        mov di,fn_y
+        call fn_ldb
+        call fp_div
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_y
+        call fn_sta
+        mov di,fn_s
+        call fn_lda
+        mov di,fn_y
+        call fn_ldb
+        cmp byte [es:fn_mode],0
+        jne fat_sub
+        call fp_add
+        jmp fat_snext
+fat_sub:
+        call fp_sub
+fat_snext:
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        mov di,fn_s
+        call fn_sta
+        xor byte [es:fn_mode],1
+        add word [es:fn_n],2
+        dec byte [es:fn_cnt]
+        jz fat_scale
+        jmp fat_sloop
+fat_scale:
+        mov di,fn_s
+        call fn_lda
+        mov bx,fnc_two
+        call fn_ldcb
+        call fp_mul
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fat_ret
+        cmp byte [es:fn_flip],0
+        je fat_sign
+        mov di,fn_t
+        call fn_sta
+        mov bx,fnc_pi2
+        call fn_ldca
+        mov di,fn_t
+        call fn_ldb
+        call fp_sub
+        cmp byte [es:fp_err],0
+        jne fat_ret
+fat_sign:
+        cmp byte [es:fn_sign],0
+        je fat_ret
+        call fp_negate
+fat_ret:
+        ret
 
 ; RAM addresses (DS is ROM; ES is zero/RAM).
 buffer       equ 0x0200
@@ -1868,6 +2646,22 @@ num_e10      equ 0x2316
 num_started  equ 0x2318
 num_sig      equ 0x2319
 fp_ten       equ 0x2320
+fn_x         equ 0x2330
+fn_y         equ 0x2334
+fn_t         equ 0x2338
+fn_s         equ 0x233C
+fn_u         equ 0x2340
+fn_k         equ 0x2344
+fn_sign      equ 0x2346
+fn_id        equ 0x2347
+fn_cnt       equ 0x2348
+fn_flip      equ 0x2349
+fn_mode      equ 0x234A
+fn_n         equ 0x234C
+fn_tab       equ 0x2350
+sq_x         equ 0x2360
+sq_y         equ 0x2364
+sq_cnt       equ 0x2368
 
 times 0xFFF0-($-$$) db 0xFF
         db 0xEA

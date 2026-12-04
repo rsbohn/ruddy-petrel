@@ -158,5 +158,17 @@ public readonly struct FocalFloat : IEquatable<FocalFloat>
     public bool Equals(FocalFloat other) => Mantissa == other.Mantissa && Exponent == other.Exponent;
     public override bool Equals(object? obj) => obj is FocalFloat other && Equals(other);
     public override int GetHashCode() => HashCode.Combine(Mantissa, Exponent);
+    // M5.4 function oracle: double math rounded into the format,
+    // the reference the ROM series implementations are checked
+    // against (within series tolerance, never bit-exact).
+    public static FocalFloat Abs(FocalFloat x) =>
+        x.Mantissa < 0 ? new FocalFloat(-x.Mantissa, x.Exponent) : x;
+    public static FocalFloat Sqrt(FocalFloat x) => FromDouble(Math.Sqrt(x.ToDouble()));
+    public static FocalFloat Sin(FocalFloat x) => FromDouble(Math.Sin(x.ToDouble()));
+    public static FocalFloat Cos(FocalFloat x) => FromDouble(Math.Cos(x.ToDouble()));
+    public static FocalFloat Atan(FocalFloat x) => FromDouble(Math.Atan(x.ToDouble()));
+    public static FocalFloat Exp(FocalFloat x) => FromDouble(Math.Exp(x.ToDouble()));
+    public static FocalFloat Log(FocalFloat x) => FromDouble(Math.Log(x.ToDouble()));
+
     public override string ToString() => ToDouble().ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture);
 }

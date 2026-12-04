@@ -23,7 +23,7 @@ fi
 make -C rom diag.rom focal.rom
 dotnet build Ruddy/Ruddy.csproj -c Release -o build/
 dotnet build Ruddy.SelfTest/Ruddy.SelfTest.csproj -c Release -o build/
-./build/Ruddy.SelfTest rom/diag.rom
+./build/Ruddy.SelfTest rom/diag.rom rom/focal.rom
 echo
 echo "Built: build/ruddy, rom/diag.rom, rom/focal.rom"
 echo "Run:   ./build/ruddy --rom rom/focal.rom --tapes ./tapes"
