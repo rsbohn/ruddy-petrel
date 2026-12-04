@@ -1,0 +1,9 @@
+bin/
+obj/
+build/
+rom/diag.rom
+rom/focal.rom
+tapes/*
+!tapes/.gitkeep
+result
+result-*
