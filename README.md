@@ -26,12 +26,17 @@ Headless emulator and diagnostic ROM, verified: reset-vector execution, console 
 
 ## Build and run
 
-Requires the .NET 8 SDK and NASM on PATH.
+The repository includes a Nix flake with a development shell. With Nix installed,
+enter it before building:
 
 ```sh
+nix develop
 ./build.sh                     # ROM + emulator + acceptance tests
 ./build/ruddy --rom rom/diag.rom --tapes ./tapes
 ```
+
+The shell provides the .NET 8 SDK, NASM, GNU Make, and Python 3. Without Nix,
+the same tools must be installed and available on `PATH`.
 
 Then at the prompt: `ATTACH PTR file`, `ATTACH PTP file`, `BOOT`. Ctrl-E stops the guest and returns to `ruddy>`; `CONTINUE` resumes.
 
