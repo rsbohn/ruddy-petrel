@@ -336,6 +336,53 @@ if (args.Length > 1)
         "FOCAL FOR with fractional bounds and step");
     Check(Ordered(Eval("FOR I=3,-1,1 TYPE I"), "3.0000", "2.0000", "1.0000"),
         "FOCAL FOR with negative step");
+    // Nested FOR: the inner loop must not clobber the outer loop's
+    // variable, step, limit, or body (loop state is a stack).
+    Check(Ordered(Eval("FOR I=1,1,3 FOR J=1,1,2 TYPE I*10+J"),
+        "11.0000", "12.0000", "21.0000", "22.0000", "31.0000", "32.0000"),
+        "FOCAL nested FOR 3x2 runs all six pairs in order");
+    Check(Ordered(Eval("FOR I=1,1,2 FOR J=3,-1,2 TYPE J"),
+        "3.0000", "2.0000", "3.0000", "2.0000"),
+        "FOCAL nested FOR with negative inner step repeats per outer value");
+    Eval("SET C=0");
+    Eval("FOR I=1,1,2 FOR J=1,1,2 FOR K=1,1,2 SET C=C+1");
+    CheckFn("C", 8);
+    // After nesting, depth is back to zero: a plain FOR still works.
+    Check(Ordered(Eval("FOR I=1,1,2 TYPE I"), "1.0000", "2.0000"),
+        "FOCAL plain FOR works after nested FOR (depth balanced)");
+    // Nine levels deep exceeds the 8-frame stack: error, no hang,
+    // and the stack unwinds so later loops still work.
+    Check(Eval("FOR A=1,1,1 FOR B=1,1,1 FOR C=1,1,1 FOR D=1,1,1 FOR E=1,1,1 FOR F=1,1,1 FOR G=1,1,1 FOR H=1,1,1 FOR I=1,1,1 TYPE 1").Contains("?"),
+        "FOCAL FOR nested 9 deep prints ? (stack cap is 8)");
+    Check(Ordered(Eval("FOR I=1,1,2 TYPE I"), "1.0000", "2.0000"),
+        "FOCAL plain FOR works after depth-overflow error");
+    // Abbreviated commands and string TYPE, FOCAL style: the
+    // first letter dispatches and handlers skip the whole word,
+    // so any prefix of a command spelling works.
+    Check(Eval("T 5").Contains("5.0000"), "FOCAL T abbreviates TYPE");
+    Eval("S V=9");
+    CheckFn("V", 9);
+    Check(Eval("I (1), T 5").Contains("5.0000"),
+        "FOCAL abbreviated IF executes abbreviated TYPE");
+    Check(Ordered(Eval("F I=1,1,2 T I"), "1.0000", "2.0000"),
+        "FOCAL abbreviated FOR with abbreviated TYPE body");
+    Check(Eval("TYPE \"HELLO FOCAL 86\"").Contains("HELLO FOCAL 86"),
+        "FOCAL TYPE prints a quoted string literally");
+    Check(Ordered(Eval("TYPE \"A=\",2+3,!"), "A=", "5.0000"),
+        "FOCAL TYPE mixes string and expression items");
+    // The classic one-liner, exactly as typed at a FOCAL prompt.
+    Eval("ERASE");
+    Eval("10.10 T \"HELLO FOCAL 86\"");
+    Check(Eval("GO").Contains("HELLO FOCAL 86"),
+        "FOCAL program: 10.10 T \"HELLO FOCAL 86\" runs under GO");
+    // G abbreviates GOTO.
+    Eval("ERASE");
+    Eval("1.10 G 1.30");
+    Eval("1.20 TYPE 0,!");
+    Eval("1.30 TYPE 7,!");
+    string gAbbrev = Eval("GO");
+    Check(gAbbrev.Contains("7.0000") && !gAbbrev.Contains("0.0000"),
+        "FOCAL program: G 1.30 skips line 1.20");
     // ASK consumes the next input line.
     Feed("ASK B", "7.5");
     CheckFn("B", 7.5);
@@ -354,6 +401,17 @@ if (args.Length > 1)
     Eval("SET I=10");
     Eval("DO 1.30");
     CheckFn("F", 20);
+    // Nested FOR through a DO group: outer FOR in group 1, inner
+    // FOR in the DO'd group 2; the outer loop must survive it.
+    Eval("ERASE");
+    Eval("1.10 SET C=0");
+    Eval("1.20 FOR I=1,1,3 DO 2");
+    Eval("1.30 TYPE C,!");
+    Eval("1.40 QUIT");
+    Eval("2.10 FOR J=1,1,2 SET C=C+1");
+    Eval("2.20 RETURN");
+    Check(Eval("GO").Contains("6.0000"),
+        "FOCAL program: FOR + DO group containing FOR counts 3x2 = 6");
     // DO group: DO 2 runs all of group 2, then returns.
     Eval("ERASE");
     Eval("1.10 DO 2");

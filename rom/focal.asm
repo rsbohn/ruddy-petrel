@@ -20,6 +20,7 @@ start:
 main:
         mov byte [es:program_abort],0
         mov byte [es:call_depth],0
+        mov byte [es:for_depth],0
         mov si,prompt
         call puts
         call readline
@@ -69,7 +70,8 @@ read_done:
 
 ; SET X=expression
  do_set:
-        mov si,buffer+4
+        mov si,buffer
+        call skip_cmdword
         call skip_spaces
         mov al,[es:si]
         cmp al,'A'
@@ -106,17 +108,22 @@ set_error:
         call puts
         ret
 
-; TYPE expression[,expression...][,!]
+; TYPE [expression|string][,...][,!]: a double-quoted item is
+; printed literally, FOCAL style; other items are expressions.
  do_type:
-        mov si,buffer+5
+        mov si,buffer
+        call skip_cmdword
  type_next:
         call skip_spaces
         cmp byte [es:si],0
         je type_done
+        cmp byte [es:si],'"'
+        je tr_ts
         call parse_expr
         cmp byte [es:fp_err],0
         jne type_error
         call print_number
+ type_join:
         call skip_spaces
         cmp byte [es:si],','
         jne type_done
@@ -138,6 +145,24 @@ set_error:
  type_error:
         call fp_report_error
         ret
+tr_ts:
+        jmp type_string
+ type_string:
+        inc si
+ ts_loop:
+        mov al,[es:si]
+        cmp al,0
+        jne ts_char
+        jmp type_done
+ ts_char:
+        cmp al,'"'
+        je ts_done
+        call putc
+        inc si
+        jmp ts_loop
+ ts_done:
+        inc si
+        jmp type_join
 
 ; Recursive descent parser. The value of an expression is left in fp_a
 ; (packed float) and SI advances through the input. On an arithmetic
@@ -1397,6 +1422,7 @@ pln_done:
 run_program:
         mov byte [es:program_abort],0
         mov byte [es:call_depth],0
+        mov byte [es:for_depth],0
         mov word [es:current_line],0
 run_next:
         cmp byte [es:program_abort],0
@@ -1445,114 +1471,68 @@ find_skip:
         loop find_loop
         ret
 
+; Command dispatch, FOCAL style: only the first letter is
+; significant (SET, SE, and S are one command), and each handler
+; skips the whole command word before reading its arguments, so
+; any prefix of the full spelling works. The first letters of
+; the command set are all distinct.
 execute_buffer:
         cmp byte [es:buffer],'S'
         jne execute_type
-        cmp byte [es:buffer+1],'E'
-        je tr_d1
-        jmp execute_error
-tr_d1:
-        cmp byte [es:buffer+2],'T'
-        je tr_d2
-        jmp execute_error
-tr_d2:
         call do_set
         ret
 execute_type:
         cmp byte [es:buffer],'T'
         jne execute_ask
-        cmp byte [es:buffer+1],'Y'
-        je tr_d3
-        jmp execute_error
-tr_d3:
-        cmp byte [es:buffer+2],'P'
-        je tr_d4
-        jmp execute_error
-tr_d4:
         call do_type
         ret
 execute_ask:
         cmp byte [es:buffer],'A'
         jne execute_if
-        cmp byte [es:buffer+1],'S'
-        je tr_d5
-        jmp execute_error
-tr_d5:
-        cmp byte [es:buffer+2],'K'
-        je tr_d6
-        jmp execute_error
-tr_d6:
         call do_ask
         ret
 execute_if:
         cmp byte [es:buffer],'I'
         jne execute_go
-        cmp byte [es:buffer+1],'F'
-        je tr_d7
-        jmp execute_error
-tr_d7:
         call do_if
         ret
 execute_go:
         cmp byte [es:buffer],'G'
         jne execute_do
-        cmp byte [es:buffer+1],'O'
-        je tr_d8
-        jmp execute_error
-tr_d8:
-        cmp byte [es:buffer+2],0
-        je execute_run
         call do_goto
-        ret
-execute_run:
-        call run_program
         ret
 execute_do:
         cmp byte [es:buffer],'D'
         jne execute_return
-        cmp byte [es:buffer+1],'O'
-        jne execute_error
         call do_do
         ret
 execute_return:
         cmp byte [es:buffer],'R'
         jne execute_quit
-        cmp byte [es:buffer+1],'E'
-        jne execute_error
         call do_return
         ret
 execute_quit:
         cmp byte [es:buffer],'Q'
         jne execute_for
-        cmp byte [es:buffer+1],'U'
-        jne execute_error
         call do_quit
         ret
 execute_for:
         cmp byte [es:buffer],'F'
         jne execute_write
-        cmp byte [es:buffer+1],'O'
-        jne execute_error
         call do_for
         ret
 execute_write:
         cmp byte [es:buffer],'W'
         jne execute_erase
-        cmp byte [es:buffer+1],'R'
-        jne execute_error
         call write_program
         ret
 execute_erase:
         cmp byte [es:buffer],'E'
         jne execute_library
-        cmp byte [es:buffer+1],'R'
-        jne execute_error
         call erase_program
         ret
 execute_library:
         cmp byte [es:buffer],'L'
-        jne execute_error
-        cmp byte [es:buffer+1],'I'
         jne execute_error
         call do_library
         ret
@@ -1561,8 +1541,21 @@ execute_error:
         call puts
         ret
 
+; skip_cmdword: advance SI past the A-Z command word at [es:si].
+skip_cmdword:
+        mov al,[es:si]
+        cmp al,'A'
+        jb scw_done
+        cmp al,'Z'
+        ja scw_done
+        inc si
+        jmp skip_cmdword
+scw_done:
+        ret
+
 do_ask:
-        mov si,buffer+3
+        mov si,buffer
+        call skip_cmdword
         call skip_spaces
         mov al,[es:si]
         sub al,'A'
@@ -1587,17 +1580,20 @@ ask_fp_error:
         call fp_report_error
         ret
 
-; GO line and GOTO line both land here (the dispatcher keys on
-; "GO"); GOTO carries two extra letters, so step past them.
+; GO, GOTO, and G all land here: skip the command word, then a
+; bare command runs the program and a line number jumps to it.
 do_goto:
-        mov si,buffer+2
-        cmp byte [es:buffer+2],0x54
-        jne dg_parse
-        add si,2
-dg_parse:
+        mov si,buffer
+        call skip_cmdword
+        call skip_spaces
+        cmp byte [es:si],0
+        je dg_run
         call parse_line_number
         dec ax
         mov [es:current_line],ax
+        ret
+dg_run:
+        call run_program
         ret
 
 ; DO line executes that line and returns; DO group executes the
@@ -1607,7 +1603,8 @@ dg_parse:
 ; direct command. RETURN pops the frame (do_return); falling off
 ; the end of the target is an implicit return.
 do_do:
-        mov si,buffer+2
+        mov si,buffer
+        call skip_cmdword
         call parse_line_number
         mov bl,[es:call_depth]
         cmp bl,8
@@ -1707,7 +1704,8 @@ do_quit:
         ret
 
 do_if:
-        mov si,buffer+2
+        mov si,buffer
+        call skip_cmdword
         call parse_expr
         cmp byte [es:fp_err],0
         jne if_fp_error
@@ -1737,32 +1735,84 @@ do_if_done:
 
 ; FOR A=start,increment,limit statement
 ; Execute the remainder of the command once per loop value.
+;
+; Nested FOR (2026-12-04): loop state lives on a stack of frames
+; (for_stack, 8 frames of 16 bytes: +0 var offset, +2 increment,
+; +6 limit, packed floats) with one 256-byte body slot per frame
+; in for_bodies. for_depth counts live frames. A frame is only
+; ever touched while it is the top frame -- a nested FOR pushes
+; its own frame, runs, and pops it before the outer frame is
+; used again -- so helpers recompute the top frame pointer from
+; for_depth-1 at each use instead of holding it in a register
+; across execute_buffer. Every exit from do_for after entry pops
+; exactly one frame: for_done, for_loop_fp_error, and the two
+; header-error shims below (the header is parsed into the frame,
+; so even a bad header must pop).
+
+for_top:                        ; -> DI = top frame; clobbers BX
+        mov bl,[es:for_depth]
+        xor bh,bh
+        dec bx
+        shl bx,1
+        shl bx,1
+        shl bx,1
+        shl bx,1
+        mov di,bx
+        add di,for_stack
+        ret
+for_body_top:                   ; -> DI = top frame's body slot; clobbers BX
+        mov bl,[es:for_depth]
+        xor bh,bh
+        dec bx
+        mov bh,bl
+        xor bl,bl
+        mov di,bx
+        add di,for_bodies
+        ret
+for_hdr_error:                  ; header failed: pop, then the shared error
+        dec byte [es:for_depth]
+        jmp do_error
+for_hdr_fp_error:               ; header arithmetic failed: pop, then report
+        dec byte [es:for_depth]
+        jmp for_fp_error
+for_loop_fp_error:              ; loop arithmetic failed: pop, then report
+        dec byte [es:for_depth]
+        jmp for_fp_error
+for_full:                       ; depth cap: trampoline (do_error is out of
+        jmp do_error            ; short-jump range from do_for itself)
+
 do_for:
-        mov si,buffer+3
+        cmp byte [es:for_depth],8
+        jae for_full
+        inc byte [es:for_depth]
+        mov si,buffer
+        call skip_cmdword
         call skip_spaces
         mov al,[es:si]
         cmp al,'A'
-        jb do_error
+        jb for_hdr_error
         cmp al,'Z'
-        ja do_error
+        ja for_hdr_error
         sub al,'A'
         xor ah,ah
         shl ax,1
         shl ax,1
-        mov [es:for_var],ax
+        call for_top
+        mov [es:di],ax
         inc si
         call skip_spaces
         cmp byte [es:si],'='
         je tr_e1
-        jmp do_error
+        jmp for_hdr_error
 tr_e1:
         inc si
         call parse_expr
         cmp byte [es:fp_err],0
         je tr_e2
-        jmp for_fp_error
+        jmp for_hdr_fp_error
 tr_e2:
-        mov bx,[es:for_var]
+        call for_top
+        mov bx,[es:di]
         mov ax,[es:fp_a]
         mov [es:vars+bx],ax
         mov ax,[es:fp_a+2]
@@ -1770,50 +1820,54 @@ tr_e2:
         call skip_spaces
         cmp byte [es:si],','
         je tr_e3
-        jmp do_error
+        jmp for_hdr_error
 tr_e3:
         inc si
         call parse_expr
         cmp byte [es:fp_err],0
         je tr_e4
-        jmp for_fp_error
+        jmp for_hdr_fp_error
 tr_e4:
+        call for_top
         mov ax,[es:fp_a]
-        mov [es:for_inc],ax
+        mov [es:di+2],ax
         mov ax,[es:fp_a+2]
-        mov [es:for_inc+2],ax
+        mov [es:di+4],ax
         call skip_spaces
         cmp byte [es:si],','
         je for_three_args
-        mov ax,[es:for_inc]
-        mov [es:for_limit],ax
-        mov ax,[es:for_inc+2]
-        mov [es:for_limit+2],ax
+        call for_top
+        mov ax,[es:di+2]
+        mov [es:di+6],ax
+        mov ax,[es:di+4]
+        mov [es:di+8],ax
         mov ax,1
         call fp_from_int
+        call for_top
         mov ax,[es:fp_a]
-        mov [es:for_inc],ax
+        mov [es:di+2],ax
         mov ax,[es:fp_a+2]
-        mov [es:for_inc+2],ax
+        mov [es:di+4],ax
         jmp for_args_done
 for_three_args:
         inc si
         call parse_expr
         cmp byte [es:fp_err],0
         je tr_e5
-        jmp for_fp_error
+        jmp for_hdr_fp_error
 tr_e5:
+        call for_top
         mov ax,[es:fp_a]
-        mov [es:for_limit],ax
+        mov [es:di+6],ax
         mov ax,[es:fp_a+2]
-        mov [es:for_limit+2],ax
+        mov [es:di+8],ax
 for_args_done:
         call skip_spaces
         cmp byte [es:si],0
         jne tr_e6
         jmp for_done
 tr_e6:
-        mov di,for_body
+        call for_body_top
 for_copy:
         mov al,[es:si]
         mov [es:di],al
@@ -1822,7 +1876,8 @@ for_copy:
         cmp al,0
         jne for_copy
 for_loop:
-        mov si,for_body
+        call for_body_top
+        mov si,di
         mov di,buffer
 for_load:
         mov al,[es:si]
@@ -1836,39 +1891,42 @@ for_load:
         je tr_e7
         jmp for_done
 tr_e7:
-        mov bx,[es:for_var]
+        call for_top
+        mov bx,[es:di]
         mov ax,[es:vars+bx]
         mov [es:fp_a],ax
         mov ax,[es:vars+bx+2]
         mov [es:fp_a+2],ax
-        mov ax,[es:for_inc]
+        mov ax,[es:di+2]
         mov [es:fp_b],ax
-        mov ax,[es:for_inc+2]
+        mov ax,[es:di+4]
         mov [es:fp_b+2],ax
         call fp_add
         cmp byte [es:fp_err],0
-        jne for_fp_error
-        mov bx,[es:for_var]
+        jne for_loop_fp_error
+        call for_top
+        mov bx,[es:di]
         mov ax,[es:fp_a]
         mov [es:vars+bx],ax
         mov ax,[es:fp_a+2]
         mov [es:vars+bx+2],ax
-        mov ax,[es:for_inc]
+        mov ax,[es:di+2]
         mov [es:fp_a],ax
-        mov ax,[es:for_inc+2]
+        mov ax,[es:di+4]
         mov [es:fp_a+2],ax
         call fp_sign
         cmp ax,0
         je for_done
         push ax
-        mov bx,[es:for_var]
+        call for_top
+        mov bx,[es:di]
         mov ax,[es:vars+bx]
         mov [es:fp_a],ax
         mov ax,[es:vars+bx+2]
         mov [es:fp_a+2],ax
-        mov ax,[es:for_limit]
+        mov ax,[es:di+6]
         mov [es:fp_b],ax
-        mov ax,[es:for_limit+2]
+        mov ax,[es:di+8]
         mov [es:fp_b+2],ax
         call fp_cmp
         pop bx
@@ -1885,6 +1943,7 @@ for_positive:
         jmp for_loop
 tr_e9:
 for_done:
+        dec byte [es:for_depth]
         ret
 for_fp_error:
         call fp_report_error
@@ -1893,7 +1952,7 @@ for_fp_error:
 ; WRITE [group.step | group]: no argument lists the whole
 ; program. Line numbers print as group.step with a two-digit step.
 write_program:
-        mov si,buffer+2
+        mov si,buffer
 wp_skipword:
         mov al,[es:si]
         cmp al,'A'
@@ -2022,7 +2081,7 @@ pi_loop:
 ; ERASE [group.step | group]: no argument erases the whole
 ; program (all 64 records).
 erase_program:
-        mov si,buffer+2
+        mov si,buffer
 ep_skipword:
         mov al,[es:si]
         cmp al,'A'
@@ -2088,7 +2147,7 @@ ep_all:
 ; number on a tape deletes that line, as at the keyboard.
 
 do_library:
-        mov si,buffer+2
+        mov si,buffer
 dl_skipword:
         mov al,[es:si]
         cmp al,'A'
@@ -2110,7 +2169,7 @@ dl_load:
         jmp library_load
 
 library_save:
-        add si,4                ; step past SAVE
+        call skip_cmdword       ; step past SAVE (or just S)
         call skip_spaces
         cmp byte [es:si],0
         je ls_all
@@ -3182,10 +3241,9 @@ ask_var      equ 0x2408
 program_abort equ 0x240A
 call_depth   equ 0x240B
 call_stack   equ 0x240C
-for_var      equ 0x241C
-for_inc      equ 0x241E
-for_limit    equ 0x2422
-for_body     equ 0x2430
+for_depth    equ 0x241C
+for_stack    equ 0x2420
+for_bodies   equ 0x3000
 fp_a         equ 0x2200
 fp_b         equ 0x2204
 fp_err       equ 0x2208
