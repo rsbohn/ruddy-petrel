@@ -388,6 +388,38 @@ if (args.Length > 1)
     string goGo = Eval("GO");
     Check(goGo.Contains("7.0000") && !goGo.Contains("0.0000"),
         "FOCAL program: GO 1.30 skips line 1.20");
+    // GOTO (the full spelling) must land on its target too. It
+    // once parsed from buffer+2 regardless, reading "TO 1.30" as
+    // line 0 and quietly ending the run; the GO-spelling check
+    // above could not see that.
+    Eval("ERASE");
+    Eval("1.10 GOTO 1.30");
+    Eval("1.20 TYPE 0,!");
+    Eval("1.30 TYPE 7,!");
+    string goGoto = Eval("GO");
+    Check(goGoto.Contains("7.0000") && !goGoto.Contains("0.0000"),
+        "FOCAL program: GOTO 1.30 skips line 1.20");
+    // IF (e), GOTO loop counts down to zero.
+    Eval("ERASE");
+    Eval("1.10 SET L=3");
+    Eval("1.20 SET X=0");
+    Eval("1.30 SET X=X+1");
+    Eval("1.40 SET L=L-1");
+    Eval("1.50 IF (L), GOTO 1.30");
+    Eval("1.60 TYPE X,!");
+    Check(Eval("GO").Contains("3.0000"),
+        "FOCAL program: IF/GOTO loop runs 3 times");
+    // The same countdown loop wrapped around a DO group.
+    Eval("ERASE");
+    Eval("1.10 SET L=3");
+    Eval("1.20 SET X=0");
+    Eval("1.30 DO 2");
+    Eval("1.40 SET L=L-1");
+    Eval("1.50 IF (L), GOTO 1.30");
+    Eval("1.60 TYPE X,!");
+    Eval("2.10 SET X=X+1");
+    Check(Eval("GO").Contains("3.0000"),
+        "FOCAL program: DO + IF/GOTO loop runs 3 times");
     // 48-line program: probes the parked scratch/program overlap
     // (line_temp and friends sat at 0x1B00, inside program records 41+,
     // until the M5.5 fix moved the scratch block to 0x2400).

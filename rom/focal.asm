@@ -1587,8 +1587,14 @@ ask_fp_error:
         call fp_report_error
         ret
 
+; GO line and GOTO line both land here (the dispatcher keys on
+; "GO"); GOTO carries two extra letters, so step past them.
 do_goto:
         mov si,buffer+2
+        cmp byte [es:buffer+2],0x54
+        jne dg_parse
+        add si,2
+dg_parse:
         call parse_line_number
         dec ax
         mov [es:current_line],ax
