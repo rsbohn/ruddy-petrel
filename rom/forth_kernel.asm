@@ -1,4 +1,4 @@
-; Ruddy Petrel FORTH/86 kernel V0.1 (milestone F1)
+; Ruddy Petrel FORTH/86 kernel V0.1 (milestones F1 + F2)
 ; eForth model, fig-FORTH surface. See docs/forth.md.
 ; Assembled standalone with org 0 and incbin'ed into forth.rom by
 ; rom/forth.asm; the ROM bootstrap copies this image to RAM segment
@@ -7,14 +7,17 @@
 ; Registers: SI = Forth IP, BP = return stack pointer, SP = data
 ; stack pointer, AX = working register. TOS is in memory.
 ;
-; F1 implementation notes (deviations of means, not of surface):
-; - The minimal compiler (: ; CREATE VARIABLE CONSTANT DO LOOP
-;   +LOOP [ ] IMMEDIATE ') is implemented as code words so the
-;   kernel is testable end to end at F1; F2 re-expresses the
-;   high-level word set in Forth per the spec.
+; Implementation notes (deviations of means, not of surface):
+; - The compiler (: ; CREATE VARIABLE CONSTANT DO LOOP +LOOP [ ]
+;   IMMEDIATE ') and the F2 control structures are code words;
+;   the rest of the surface glossary is threaded Forth assembled
+;   into the image, per the spec's architecture.
 ; - UM* and UM/MOD are code words (the 8086 has MUL/DIV; several
 ;   eForth ports do the same). - 1+ 1- NEGATE INVERT * are threaded.
-; - = < > 0= are code words in F1.
+; - = < > 0= are code words.
+; - F2 adds ?STACK (line-end stack/return-stack balance check in
+;   the interpreter) and ?FULL (pre-write dictionary room check,
+;   dp_room, on every compile/store path).
         bits 16
         org 0
 
@@ -29,6 +32,7 @@ V_SRC    equ 0xC00C        ; input source: 0 console (tape is F3)
 V_HLD    equ 0xC00E        ; pictured-output pointer
 V_SAVESI equ 0xC010        ; SI save for parsing/compiling words
 V_RAMSIG equ 0xC012        ; warm-start signature
+V_LEAVE  equ 0xC014        ; LEAVE chain head while compiling a DO loop
 TIB      equ 0xC100        ; 128 bytes
 WORDBUF  equ 0xC180        ; counted word being parsed/found/created
 HOLDEND  equ 0xC200        ; pictured digits grow down from here
@@ -42,6 +46,7 @@ RAMSIG   equ 0x5250        ; 'RP'
 
 cold:
         cli
+        cld
         xor ax,ax
         mov ds,ax
         mov es,ax
@@ -53,6 +58,7 @@ cold:
         mov word [V_BASE],10
         mov word [V_STATE],0
         mov word [V_SRC],0
+        mov word [V_LEAVE],0
         mov word [V_RAMSIG],RAMSIG
         mov si,banner
         call puts
@@ -521,47 +527,6 @@ defcode "?TERMINAL", W_QTERM
 .done:  push ax
         jmp next
 
-; print unsigned AX in current BASE, then a space; internal, AX clobbered
-uprint_ax:
-        mov bx,[V_BASE]
-        mov di,HOLDEND
-.dig:   xor dx,dx
-        div bx
-        add dl,'0'
-        cmp dl,'9'
-        jbe .ok
-        add dl,7
-.ok:    dec di
-        mov [di],dl
-        test ax,ax
-        jnz .dig
-.out:   cmp di,HOLDEND
-        jae .sp
-        mov al,[di]
-        call emit_al
-        inc di
-        jmp .out
-.sp:    mov al,' '
-        call emit_al
-        ret
-
-defcode "U.", W_UDOT
-        pop ax
-        call uprint_ax
-        jmp next
-
-defcode ".", W_DOT
-        pop ax
-        test ax,ax
-        jns .pos
-        push ax
-        mov al,'-'
-        call emit_al
-        pop ax
-        neg ax
-.pos:   call uprint_ax
-        jmp next
-
 defcode "WORDS", W_WORDS
         mov bx,[V_LATEST]
 .loop:  test bx,bx
@@ -588,10 +553,16 @@ defcode "HERE", W_HERE
 
 defcode "ALLOT", W_ALLOT
         pop ax
-        add [V_DP],ax
+        mov cx,ax
+        call dp_room
+        add [V_DP],cx
         jmp next
 
 defcode ",", W_COMMA
+        pop ax
+        push ax
+        mov cx,2
+        call dp_room
         pop ax
         mov di,[V_DP]
         mov [di],ax
@@ -599,6 +570,10 @@ defcode ",", W_COMMA
         jmp next
 
 defcode "C,", W_CCOMMA
+        pop ax
+        push ax
+        mov cx,1
+        call dp_room
         pop ax
         mov di,[V_DP]
         mov [di],al
@@ -652,6 +627,586 @@ defcolon "1-", W_ONEMINUS
 
 defcolon "*", W_STAR
         dw W_UMSTAR, W_DROP, W_EXIT
+
+; ================= F2: compiler helpers =================
+
+; compile_cell: AX = value, append one cell at DP. Clobbers DI.
+compile_cell:
+        push ax
+        mov cx,2
+        call dp_room
+        pop ax
+        mov di,[V_DP]
+        mov [di],ax
+        add di,2
+        mov [V_DP],di
+        ret
+
+; patch_cell: AX = address of a cell; store current DP into it.
+patch_cell:
+        mov di,ax
+        mov ax,[V_DP]
+        mov [di],ax
+        ret
+
+; ================= F2: control structures (immediate) =================
+
+defcode "IF", W_IFW, 0x80
+        mov ax,W_QBRANCH
+        call compile_cell
+        push word [V_DP]
+        mov ax,0
+        call compile_cell
+        jmp next
+
+defcode "ELSE", W_ELSEW, 0x80
+        mov ax,W_BRANCH
+        call compile_cell
+        push word [V_DP]
+        mov ax,0
+        call compile_cell
+        pop ax                  ; new placeholder (TOS)
+        pop bx                  ; IF's placeholder
+        push ax
+        mov ax,bx
+        call patch_cell
+        jmp next
+
+defcode "THEN", W_THENW, 0x80
+        pop ax
+        call patch_cell
+        jmp next
+
+defcode "BEGIN", W_BEGINW, 0x80
+        push word [V_DP]
+        jmp next
+
+defcode "UNTIL", W_UNTILW, 0x80
+        mov ax,W_QBRANCH
+        call compile_cell
+        pop ax
+        call compile_cell
+        jmp next
+
+defcode "AGAIN", W_AGAINW, 0x80
+        mov ax,W_BRANCH
+        call compile_cell
+        pop ax
+        call compile_cell
+        jmp next
+
+defcode "WHILE", W_WHILEW, 0x80
+        mov ax,W_QBRANCH
+        call compile_cell
+        push word [V_DP]
+        mov ax,0
+        call compile_cell
+        jmp next
+
+defcode "REPEAT", W_REPEATW, 0x80
+        mov ax,W_BRANCH
+        call compile_cell
+        pop bx                  ; WHILE placeholder
+        pop ax                  ; BEGIN address
+        call compile_cell
+        mov ax,bx
+        call patch_cell
+        jmp next
+
+defcode "LEAVE", W_LEAVEW, 0x80
+        mov ax,W_LEAVE_RT
+        call compile_cell
+        mov bx,[V_DP]           ; the chain cell's own address
+        mov ax,[V_LEAVE]
+        call compile_cell
+        mov [V_LEAVE],bx
+        jmp next
+
+defcode "(LEAVE)", W_LEAVE_RT
+        add bp,4                ; drop loop index and limit
+        mov si,[si]             ; jump to the patched exit address
+        jmp next
+
+; ================= F2: more code words =================
+
+defcode "ROT", W_ROT
+        pop ax                  ; c
+        pop bx                  ; b
+        pop dx                  ; a
+        push bx
+        push ax
+        push dx
+        jmp next
+
+defcode "-ROT", W_NROT
+        pop ax                  ; c
+        pop bx                  ; b
+        pop dx                  ; a
+        push ax
+        push dx
+        push bx
+        jmp next
+
+defcode "/MOD", W_DIVMOD
+        pop bx
+        pop ax
+        cwd
+        idiv bx
+        push dx
+        push ax
+        jmp next
+
+defcode "*/", W_MULDIV
+        pop cx
+        pop bx
+        pop ax
+        imul bx                 ; DX:AX = n1 * n2
+        idiv cx
+        push ax
+        jmp next
+
+defcode "*/MOD", W_MULDIVMOD
+        pop cx
+        pop bx
+        pop ax
+        imul bx
+        idiv cx
+        push dx
+        push ax
+        jmp next
+
+defcode "U<", W_ULESS
+        pop ax
+        pop bx
+        cmp bx,ax
+        mov ax,0
+        jnb .done
+        dec ax
+.done:  push ax
+        jmp next
+
+defcode "U>", W_UGREATER
+        pop ax
+        pop bx
+        cmp bx,ax
+        mov ax,0
+        jbe .done
+        dec ax
+.done:  push ax
+        jmp next
+
+defcode "+!", W_PLUSSTORE
+        pop di
+        pop ax
+        add [di],ax
+        jmp next
+
+defcode "CMOVE", W_CMOVE
+        mov [V_SAVESI],si
+        pop cx
+        pop di
+        pop si
+        cld
+        rep movsb
+        mov si,[V_SAVESI]
+        jmp next
+
+defcode "FILL", W_FILL
+        pop ax                  ; byte
+        pop cx                  ; count
+        pop di                  ; address
+        cld
+        rep stosb
+        jmp next
+
+defcode "BASE", W_BASEW
+        mov ax,V_BASE
+        push ax
+        jmp next
+
+defcode "WORD", W_WORDW
+        mov [V_SAVESI],si
+        mov cx,130
+        call dp_room
+        pop dx                  ; delimiter in DL
+        mov di,TIB
+        add di,[V_TOIN]
+        mov cx,[V_TIBLEN]
+        sub cx,[V_TOIN]
+        mov bx,[V_DP]
+        inc bx                  ; dest = DP+1
+        xor si,si               ; count (SI is saved above)
+.skip:  test cx,cx
+        jz .fin
+        cmp byte [di],dl
+        jne .collect
+        inc di
+        dec cx
+        jmp .skip
+.collect:
+        test cx,cx
+        jz .fin
+        mov al,[di]
+        cmp al,dl
+        je .fin
+        mov [bx],al
+        inc bx
+        inc si
+        inc di
+        dec cx
+        jmp .collect
+.fin:   mov bx,[V_DP]
+        mov ax,si
+        mov [bx],al
+        sub di,TIB
+        mov [V_TOIN],di
+        push word [V_DP]
+        mov si,[V_SAVESI]
+        jmp next
+
+defcode "FIND", W_FINDW
+        mov [V_SAVESI],si
+        pop di                  ; counted-string address
+        mov dx,di               ; kept for the not-found return
+        cld
+        mov cl,[di]
+        xor ch,ch
+        mov [WORDBUF],cl
+        lea si,[di+1]
+        mov di,WORDBUF+1
+        rep movsb
+        call find_word          ; BX = CFA, AL = header flags
+        test bx,bx
+        jz .nf
+        push bx
+        test al,0x80
+        jz .norm
+        mov ax,1
+        push ax
+        jmp .out
+.norm:  mov ax,-1
+        push ax
+        jmp .out
+.nf:    push dx
+        push word [zero_word]
+.out:   mov si,[V_SAVESI]
+        jmp next
+
+defcode "FORGET", W_FORGET
+        mov [V_SAVESI],si
+        call parse_word
+        cmp byte [WORDBUF],0
+        jne .have
+        jmp err_generic
+.have:  call find_word
+        test bx,bx
+        jnz .found
+        jmp err_abort
+.found: mov cl,[WORDBUF]
+        xor ch,ch
+        mov ax,bx
+        sub ax,3
+        sub ax,cx               ; AX = header address
+        cmp ax,kernel_end
+        jae .ok
+        jmp err_abort           ; built-ins are fenced off
+.ok:    mov bx,ax
+        mov ax,[bx]
+        mov [V_LATEST],ax
+        mov [V_DP],bx
+        mov si,[V_SAVESI]
+        jmp next
+
+; ---- DUMP and its hex helpers ----
+hexdig:                         ; AL nibble -> AL ascii
+        add al,'0'
+        cmp al,'9'
+        jbe .ok
+        add al,7
+.ok:    ret
+
+print_hb:                       ; print AL as two hex digits
+        push ax
+        shr al,1
+        shr al,1
+        shr al,1
+        shr al,1
+        call hexdig
+        call emit_al
+        pop ax
+        and al,0x0F
+        call hexdig
+        call emit_al
+        ret
+
+print_hw:                       ; print AX as four hex digits
+        push ax
+        mov al,ah
+        call print_hb
+        pop ax
+        call print_hb
+        ret
+
+defcode "DUMP", W_DUMP
+        pop cx                  ; length
+        pop di                  ; address
+.line:  test cx,cx
+        jnz .body
+        jmp .done
+.body:
+        mov [dump_ptr],di
+        mov ax,di
+        call print_hw
+        mov al,':'
+        call emit_al
+        mov al,' '
+        call emit_al
+        xor bx,bx               ; bytes on this line
+.bytes: cmp bx,16
+        jae .ascii
+        test cx,cx
+        jz .ascii
+        mov al,[di]
+        call print_hb
+        mov al,' '
+        call emit_al
+        inc di
+        dec cx
+        inc bx
+        jmp .bytes
+.ascii: mov al,' '
+        call emit_al
+        mov di,[dump_ptr]
+        mov dx,bx
+.aloop: test dx,dx
+        jz .adone
+        mov al,[di]
+        cmp al,32
+        jb .dot
+        cmp al,126
+        ja .dot
+        jmp .emit
+.dot:   mov al,'.'
+.emit:  call emit_al
+        inc di
+        dec dx
+        jmp .aloop
+.adone: mov al,13
+        call emit_al
+        mov al,10
+        call emit_al
+        jmp .line
+.done:  jmp next
+
+dump_ptr: dw 0
+
+; ---- string words ----
+defcode '(.")', W_DOTQRT       ; runtime for ."
+        lodsb                   ; AL = count, SI -> first char
+        mov cl,al
+        xor ch,ch
+        jcxz .align
+.loop:  lodsb
+        call emit_al
+        loop .loop
+.align: test si,1               ; thread cells are even-aligned
+        jz .done
+        inc si
+.done:  jmp next
+
+defcode '."', W_DOTQ, 0x80
+        mov [V_SAVESI],si
+        mov di,TIB
+        add di,[V_TOIN]
+        cmp byte [di],' '
+        jne .scan
+        inc di                  ; skip the one delimiter space
+.scan:  cmp word [V_STATE],0
+        jne .compile
+        jmp .interp
+.compile:
+        mov cx,132
+        call dp_room
+        mov ax,W_DOTQRT
+        call compile_cell       ; clobbers DI: rescan the source
+        mov di,TIB
+        add di,[V_TOIN]
+        cmp byte [di],' '
+        jne .cscan
+        inc di                  ; skip the one delimiter space
+.cscan: mov si,[V_DP]
+        inc si                  ; dest = DP+1 (count byte at DP)
+        xor cx,cx               ; count
+.cloop: mov ax,di
+        sub ax,TIB
+        cmp ax,[V_TIBLEN]
+        jae .cdone
+        mov al,[di]
+        cmp al,'"'
+        je .cdone
+        mov [si],al
+        inc si
+        inc di
+        inc cx
+        jmp .cloop
+.cdone: mov bx,[V_DP]
+        mov [bx],cl
+        mov ax,si
+        mov [V_DP],ax
+        test ax,1
+        jz .cal
+        inc word [V_DP]
+.cal:   mov ax,di
+        sub ax,TIB
+        cmp ax,[V_TIBLEN]
+        jae .cset
+        inc di                  ; step past the closing quote
+.cset:  sub di,TIB
+        mov [V_TOIN],di
+        mov si,[V_SAVESI]
+        jmp next
+.interp:                        ; interpreting: print it now
+.iloop: mov ax,di
+        sub ax,TIB
+        cmp ax,[V_TIBLEN]
+        jae .idone
+        mov al,[di]
+        cmp al,'"'
+        je .idone
+        call emit_al
+        inc di
+        jmp .iloop
+.idone: mov ax,di
+        sub ax,TIB
+        cmp ax,[V_TIBLEN]
+        jae .iset
+        inc di
+.iset:  sub di,TIB
+        mov [V_TOIN],di
+        mov si,[V_SAVESI]
+        jmp next
+
+defcode ".(", W_DOTPAREN, 0x80
+        mov [V_SAVESI],si
+        mov di,TIB
+        add di,[V_TOIN]
+        cmp byte [di],' '
+        jne .loop
+        inc di
+.loop:  mov ax,di
+        sub ax,TIB
+        cmp ax,[V_TIBLEN]
+        jae .done
+        mov al,[di]
+        cmp al,')'
+        je .done
+        call emit_al
+        inc di
+        jmp .loop
+.done:  mov ax,di
+        sub ax,TIB
+        cmp ax,[V_TIBLEN]
+        jae .set
+        inc di
+.set:   sub di,TIB
+        mov [V_TOIN],di
+        mov si,[V_SAVESI]
+        jmp next
+
+; ================= F2: threaded glossary =================
+
+defcolon "?DUP", W_QDUP
+        dw W_DUP, W_QBRANCH, qd_L, W_DUP
+qd_L:   dw W_EXIT
+
+defcolon "2DUP", W_TWODUP
+        dw W_OVER, W_OVER, W_EXIT
+
+defcolon "2DROP", W_TWDROP
+        dw W_DROP, W_DROP, W_EXIT
+
+defcolon "2SWAP", W_TWSWAP
+        dw W_ROT, W_TOR, W_ROT, W_FROMR, W_EXIT
+
+defcolon "NOT", W_NOT
+        dw W_ZEQUAL, W_EXIT
+
+defcolon "0>", W_ZGREATER
+        dw W_DOLIT, 0, W_SWAP, W_LESS, W_EXIT
+
+defcolon "2+", W_TWOPLUS
+        dw W_DOLIT, 2, W_PLUS, W_EXIT
+
+defcolon "2-", W_TWOMINUS
+        dw W_DOLIT, 2, W_MINUS, W_EXIT
+
+defcolon "ABS", W_ABS
+        dw W_DUP, W_ZLESS, W_QBRANCH, abs_L, W_NEGATE
+abs_L:  dw W_EXIT
+
+defcolon "MIN", W_MIN
+        dw W_OVER, W_OVER, W_GREATER, W_QBRANCH, min_L, W_SWAP
+min_L:  dw W_DROP, W_EXIT
+
+defcolon "MAX", W_MAX
+        dw W_OVER, W_OVER, W_LESS, W_QBRANCH, max_L, W_SWAP
+max_L:  dw W_DROP, W_EXIT
+
+defcolon "U*", W_USTAR
+        dw W_UMSTAR, W_EXIT
+
+defcolon "U/", W_USLASH
+        dw W_UMMOD, W_SWAP, W_DROP, W_EXIT
+
+defcolon "COUNT", W_COUNT
+        dw W_DUP, W_ONEPLUS, W_SWAP, W_CFETCH, W_EXIT
+
+defcolon "TYPE", W_TYPE
+        dw W_OVER, W_PLUS, W_SWAP, W_DO, type_exit
+type_body:
+        dw W_I, W_CFETCH, W_EMIT, W_DOLIT, 1, W_PLOOP, type_body
+type_exit:
+        dw W_EXIT
+
+defcolon "SPACES", W_SPACES
+        dw W_DOLIT, 0, W_DO, spaces_exit
+spaces_body:
+        dw W_SPACE, W_DOLIT, 1, W_PLOOP, spaces_body
+spaces_exit:
+        dw W_EXIT
+
+; ---- pictured numeric output ----
+defcolon "HOLD", W_HOLD
+        dw W_DOLIT, V_HLD, W_FETCH, W_ONEMINUS, W_DUP
+        dw W_DOLIT, V_HLD, W_STORE, W_CSTORE, W_EXIT
+
+defcolon "<#", W_LTDIG
+        dw W_DOLIT, HOLDEND, W_DOLIT, V_HLD, W_STORE, W_EXIT
+
+defcolon "#", W_HASH
+        dw W_SWAP, W_TOR, W_DOLIT, 0, W_DOLIT, V_BASE, W_FETCH, W_UMMOD
+        dw W_FROMR, W_ROT, W_DOLIT, V_BASE, W_FETCH, W_UMMOD, W_SWAP
+        dw W_DOLIT, 9, W_OVER, W_LESS, W_QBRANCH, hash_L
+        dw W_DOLIT, 7, W_PLUS
+hash_L: dw W_DOLIT, 48, W_PLUS, W_HOLD, W_SWAP, W_EXIT
+
+defcolon "#S", W_HASHS
+has_L:  dw W_HASH, W_TWODUP, W_OR, W_ZEQUAL, W_QBRANCH, has_L, W_EXIT
+
+defcolon "SIGN", W_SIGN
+        dw W_ZLESS, W_QBRANCH, sign_L, W_DOLIT, 45, W_HOLD
+sign_L: dw W_EXIT
+
+defcolon "#>", W_GTDIG
+        dw W_DROP, W_DROP, W_DOLIT, V_HLD, W_FETCH
+        dw W_DOLIT, HOLDEND, W_OVER, W_MINUS, W_EXIT
+
+defcolon "U.", W_UDOT
+        dw W_DOLIT, 0, W_LTDIG, W_HASHS, W_GTDIG, W_TYPE, W_SPACE, W_EXIT
+
+defcolon ".", W_DOT
+        dw W_DUP, W_TOR, W_ABS, W_DOLIT, 0, W_LTDIG, W_HASHS
+        dw W_FROMR, W_SIGN, W_GTDIG, W_TYPE, W_SPACE, W_EXIT
 
 ; ================= parsing / compiling words =================
 
@@ -715,6 +1270,8 @@ tramp5:
         mov cl,0
         mov ax,dovar
         call create_header
+        mov cx,2
+        call dp_room
         mov di,[V_DP]
         mov word [di],0
         add di,2
@@ -732,6 +1289,8 @@ tramp6:
         mov cl,0
         mov ax,docon
         call create_header
+        mov cx,2
+        call dp_room
         pop ax
         mov di,[V_DP]
         mov [di],ax
@@ -753,7 +1312,8 @@ defcode "]", W_RBRACKET
         mov word [V_STATE],1
         jmp next
 
-defcode "'", W_TICK
+defcode "'", W_TICK, 0x80       ; immediate + state-smart: at compile
+                                ; time it compiles DOLIT + the CFA
         mov [V_SAVESI],si
         call parse_word
         call find_word
@@ -761,47 +1321,66 @@ defcode "'", W_TICK
         jnz tramp7
         jmp err_abort
 tramp7:
+        cmp word [V_STATE],0
+        je .pushit
+        mov ax,W_DOLIT          ; compiling: compile DOLIT + CFA
+        call compile_cell
+        mov ax,bx
+        call compile_cell
+        mov si,[V_SAVESI]
+        jmp next
+.pushit:
         push bx
         mov si,[V_SAVESI]
         jmp next
 
 defcode "DO", W_DOW, 0x80
-        mov di,[V_DP]
-        mov word [di],W_DO
-        add di,2
-        mov bx,di
-        mov word [di],0
-        add di,2
-        mov [V_DP],di
-        push bx                 ; placeholder cell (deeper)
-        push di                 ; body start (TOS)
+        mov cx,4
+        call dp_room
+        push word [V_LEAVE]     ; saved LEAVE chain head (deepest)
+        mov ax,W_DO
+        call compile_cell
+        push word [V_DP]        ; placeholder cell
+        mov ax,0
+        call compile_cell
+        push word [V_DP]        ; body start (TOS)
+        mov word [V_LEAVE],0
         jmp next
 
 defcode "LOOP", W_LOOPW, 0x80
-        mov di,[V_DP]
-        mov word [di],W_DOLIT
-        add di,2
-        mov word [di],1
-        add di,2
-        mov [V_DP],di
+        mov ax,W_DOLIT
+        call compile_cell
+        mov ax,1
+        call compile_cell
         jmp loop_finish
 
 defcode "+LOOP", W_PLOOPW, 0x80
         jmp loop_finish
 
-loop_finish:                    ; ( ph body -- ) patch and compile
+loop_finish:                    ; ( savedhead ph body -- )
         pop bx                  ; body start
-        pop cx                  ; placeholder cell
-        mov di,[V_DP]
-        mov word [di],W_PLOOP
-        add di,2
-        mov [di],bx
-        add di,2
-        mov [V_DP],di
-        mov di,cx
-        mov ax,[V_DP]
+        pop dx                  ; placeholder cell
+        pop ax                  ; saved LEAVE chain head
+        mov [leave_save],ax
+        mov ax,W_PLOOP
+        call compile_cell
+        mov ax,bx
+        call compile_cell       ; loop-back target = body start
+        mov ax,[V_DP]           ; exit address
+        mov di,dx
+        mov [di],ax             ; patch DO's skip cell
+        mov bx,[V_LEAVE]        ; patch every LEAVE in this loop
+.chain: test bx,bx
+        jz .rest
+        mov di,bx
+        mov bx,[bx]
         mov [di],ax
+        jmp .chain
+.rest:  mov ax,[leave_save]
+        mov [V_LEAVE],ax
         jmp next
+
+leave_save: dw 0
 
 defcode "(", W_PAREN, 0x80
         mov [V_SAVESI],si
@@ -951,6 +1530,14 @@ parse_number:
 
 ; create_header: CL = flags (0x40 smudge for colon), AX = CFA code addr
 create_header:
+        push cx                 ; preserve flags in CL
+        push ax
+        mov cl,[WORDBUF]
+        xor ch,ch
+        add cx,5                ; link + len + name + CFA cell
+        call dp_room
+        pop ax
+        pop cx
         mov di,[V_DP]
         mov bx,di
         mov dx,[V_LATEST]
@@ -975,16 +1562,39 @@ create_header:
 quit_loop:
         mov bp,RP0
         mov word [V_STATE],0
+        mov word [V_LEAVE],0
 .line:  mov si,okstr
         call puts
         call read_line
-        call interp_line
-        jmp .line
+        jmp interp_line         ; not a call: the data stack is the
+                                ; machine stack, so a return address
+                                ; there would be user data's neighbour
 
 abort_to_quit:
         mov sp,SP0
         mov word [V_SRC],0
         jmp quit_loop
+
+err_full:
+        mov si,fullq
+        call puts
+        jmp abort_to_quit
+fullq:  db "?FULL",13,10,0
+
+err_stack:
+        mov si,stackq
+        call puts
+        jmp abort_to_quit
+stackq: db "?STACK",13,10,0
+
+; dp_room: CX = bytes about to be added at DP. Errors ?FULL (no
+; return) if they would pass the dictionary limit. Clobbers AX.
+dp_room:
+        mov ax,[V_DP]
+        add ax,cx
+        cmp ax,0xC000
+        ja err_full
+        ret
 
 err_generic:
         mov si,qstr
@@ -1058,7 +1668,9 @@ interp_line:
 interp_nextword:
         call parse_word
         cmp byte [WORDBUF],0
-        je interp_done
+        jne .notdone
+        jmp interp_done
+.notdone:
         call find_word
         test bx,bx
         jnz interp_found
@@ -1068,6 +1680,10 @@ interp_nextword:
 tramp8:
         cmp word [V_STATE],0
         je interp_pushnum
+        push ax
+        mov cx,4
+        call dp_room
+        pop ax
         mov di,[V_DP]
         mov word [di],W_DOLIT
         mov [di+2],ax
@@ -1082,6 +1698,8 @@ interp_found:
         je interp_exec
         test al,0x80
         jnz interp_exec
+        mov cx,2
+        call dp_room
         mov di,[V_DP]
         mov [di],bx
         add di,2
@@ -1094,7 +1712,19 @@ interp_exec:
 interp_after:
         jmp interp_nextword
 interp_done:
-        ret
+        ; line-end balance check: SP must not be above SP0 (a word
+        ; popped more than the stack held), must not be absurdly
+        ; deep (overflow), and the return stack must be back at
+        ; RP0 (no leaked >R or loop frames). Leftover values are
+        ; legitimate and persist to the next line.
+        cmp sp,SP0
+        ja .bad
+        cmp sp,SP0-1024
+        jb .bad
+        cmp bp,RP0
+        jne .bad
+        jmp quit_loop.line
+.bad:   jmp err_stack
 
 exec_cell:
         dw 0

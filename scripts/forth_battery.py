@@ -106,6 +106,111 @@ try:
     check("BOGUS", "BOGUS ?")
     check("WORDS", "DUP")
 
+    # ---- F2: stack and arithmetic glossary ----
+    def check_out(line, expect):
+        """Like check, but ignores the echoed input line itself, so
+        expected text that also appears in the source cannot pass."""
+        global checks
+        send(line + "\r")
+        seg = wait_for(b"OK ")
+        body = seg.split(b"\r\n", 1)[1] if b"\r\n" in seg else seg
+        assert expect.encode() in body, \
+            f"line {line!r}: expected {expect!r} in output {body!r}"
+        checks += 1
+
+    check("1 2 3 ROT . . .", "1 3 2 ")
+    check("1 2 3 -ROT . . .", "2 1 3 ")
+    check("5 ?DUP . .", "5 5 ")
+    check("0 ?DUP .", "0 ")
+    check("3 4 2DUP . . . .", "4 3 4 3 ")
+    check("1 2 3 4 2DROP . .", "2 1 ")
+    check("1 2 3 4 2SWAP . . . .", "2 1 4 3 ")
+    check("0 NOT .", "-1 ")
+    check("5 NOT .", "0 ")
+    check("5 0> .", "-1 ")
+    check("-5 0> .", "0 ")
+    check("10 2+ .", "12 ")
+    check("10 2- .", "8 ")
+    check("-7 ABS .", "7 ")
+    check("7 ABS .", "7 ")
+    check("3 9 MIN .", "3 ")
+    check("9 3 MIN .", "3 ")
+    check("3 9 MAX .", "9 ")
+    check("9 3 MAX .", "9 ")
+    check("17 5 /MOD . .", "3 2 ")
+    check("6 7 2 */ .", "21 ")
+    check("17 3 2 */MOD . .", "25 1 ")
+    check("1 -1 U< .", "-1 ")
+    check("-1 1 U< .", "0 ")
+    check("-1 1 U> .", "-1 ")
+    check("3 4 U* . .", "0 12 ")
+    check("100 0 7 U/ .", "14 ")
+    check("VARIABLE V2", "OK ")
+    check("10 V2 ! 5 V2 +! V2 @ .", "15 ")
+    check("BASE @ .", "10 ")
+    check("HEX BASE @ DECIMAL .", "16 ")
+
+    # ---- F2: memory and string words ----
+    check("HERE 65 C, HERE 66 C, HERE 67 C,", "OK ")
+    check("HERE 3 - HERE 20 + 3 CMOVE", "OK ")
+    check_out("HERE 20 + 3 TYPE", "ABC")
+    check("HERE 4 + 3 88 FILL HERE 4 + 3 TYPE", "XXX")
+    check("HERE 3 C, HERE 65 C, HERE 66 C, HERE 67 C,", "OK ")
+    check_out("HERE 4 - COUNT TYPE", "ABC")
+    check_out("65 EMIT 3 SPACES 66 EMIT", "A   B")
+    check_out("32 WORD HELLO COUNT TYPE", "HELLO")
+    check("32 WORD DUP FIND SWAP DROP .", "-1 ")
+    check("32 WORD ZZZQQ FIND . .", "0 ")
+
+    # ---- F2: pictured output ----
+    check_out("200 55 + 0 <# #S #> TYPE", "255")
+    check_out("20 8 + 0 <# # #> TYPE", "8")
+    check_out("99 1+ 0 <# #S #> TYPE", "100")
+    check("-255 .", "-255 ")
+    check("200 55 + HEX 0 <# #S #> TYPE DECIMAL", "FF")
+
+    # ---- F2: control structures ----
+    check(": SIGNUM DUP 0< IF DROP -1 ELSE DUP 0> IF DROP 1 ELSE DROP 0 THEN THEN ;", "OK ")
+    check("-5 SIGNUM .", "-1 ")
+    check("5 SIGNUM .", "1 ")
+    check("0 SIGNUM .", "0 ")
+    check(": ABS2 DUP 0< IF NEGATE THEN ;", "OK ")
+    check("-9 ABS2 .", "9 ")
+    check(": CDOWN BEGIN DUP . 1- DUP 0= UNTIL DROP ;", "OK ")
+    check("3 CDOWN", "3 2 1 ")
+    check(": WTEST BEGIN DUP 0> WHILE DUP . 1- REPEAT DROP ;", "OK ")
+    check("3 WTEST", "3 2 1 ")
+    check(": ATEST 0 BEGIN 1+ DUP . DUP 3 = IF EXIT THEN AGAIN ;", "OK ")
+    check("ATEST", "1 2 3 ")
+    check(".", "3 ")
+    check(": LTEST 10 0 DO I . I 3 = IF LEAVE THEN LOOP 99 ;", "OK ")
+    check("LTEST .", "0 1 2 3 99 ")
+    check(": NEST 3 0 DO 5 0 DO I 2 = IF LEAVE THEN I . LOOP 77 . LOOP ;", "OK ")
+    check("NEST", "0 1 77 0 1 77 0 1 77 ")
+    check(": JTEST 3 0 DO 2 0 DO J . LOOP LOOP ;", "OK ")
+    check("JTEST", "0 0 1 1 2 2 ")
+
+    # ---- F2: strings, tick, forget, dump ----
+    check_out('." HELLO"', "HELLO")
+    check(': GREET ." HI THERE" ;', "OK ")
+    check("GREET", "HI THERE")
+    check_out(".( NOTE)", "NOTE")
+    check(": TICKTEST ' DBL ;", "OK ")
+    check("21 TICKTEST EXECUTE .", "42 ")
+    check(": TEMPW 123 ;", "OK ")
+    check("TEMPW .", "123 ")
+    check("FORGET TEMPW", "OK ")
+    check("TEMPW", "TEMPW ?")
+    check(": TEMPW 456 ;", "OK ")
+    check("TEMPW .", "456 ")
+    check("HERE 171 C, HERE 1- 1 DUMP", "AB")
+
+    # ---- F2: error checks (?STACK / ?FULL recover) ----
+    check(". . . . . . . . . . . .", "?STACK")
+    check("1 2 + .", "3 ")
+    check("HERE 50000 ALLOT", "?FULL")
+    check("1 2 + .", "3 ")
+
     send("BYE\r")
     wait_for(b"Guest halted")
     wait_for(b"ruddy> ")
@@ -116,4 +221,4 @@ finally:
     if p.poll() is None:
         p.kill()
 
-print(f"FORTH F1 BATTERY PASSED: banner, {checks} checks, BYE halt")
+print(f"FORTH BATTERY PASSED: banner, {checks} checks, BYE halt")
