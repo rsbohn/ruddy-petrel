@@ -9,6 +9,7 @@ Proposed repository: `rsbohn/ruddy-petrel`.
 - [Hardware](docs/hardware.md)
 - [Operator interface](docs/operator.md)
 - [FOCAL firmware](docs/focal.md)
+- [FORTH firmware](docs/forth.md)
 
 ## Milestones
 
