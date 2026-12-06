@@ -6,9 +6,16 @@ focal.rom: focal.asm
 	nasm -f bin -o focal.rom focal.asm
 	@test $$(stat -c%s focal.rom) -eq 65536 || (echo "focal.rom must be exactly 65536 bytes" && false)
 
-all: diag.rom focal.rom
+forth_kernel.bin: forth_kernel.asm
+	nasm -f bin -o forth_kernel.bin forth_kernel.asm
+
+forth.rom: forth.asm forth_kernel.bin
+	nasm -f bin -o forth.rom forth.asm
+	@test $$(stat -c%s forth.rom) -eq 65536 || (echo "forth.rom must be exactly 65536 bytes" && false)
+
+all: diag.rom focal.rom forth.rom
 
 clean:
-	rm -f diag.rom focal.rom
+	rm -f diag.rom focal.rom forth.rom forth_kernel.bin
 
 .PHONY: all clean

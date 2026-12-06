@@ -7,3 +7,5 @@ tapes/*
 !tapes/.gitkeep
 result
 result-*
+rom/forth.rom
+rom/forth_kernel.bin
