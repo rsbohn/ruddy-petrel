@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""F1 battery for FORTH/86: boot the Forth ROM in the emulator, run a
+"""FORTH/86 battery (F1+F2+F3): boot the Forth ROM in the emulator, run a
 series of console lines, and check each line's output before the next
 OK prompt. Covers the 37 primitives through the interpreter: stack
 words, arithmetic, colon definitions, VARIABLE/CONSTANT, DO..LOOP and
@@ -210,6 +210,77 @@ try:
     check("1 2 + .", "3 ")
     check("HERE 50000 ALLOT", "?FULL")
     check("1 2 + .", "3 ")
+
+    # ---- F3: tape LOAD ----
+    def op_stop():
+        send("\x05")
+        wait_for(b"ruddy> ")
+
+    def op_cmd(cmd):
+        send(cmd + "\n")
+        return wait_for(b"ruddy> ")
+
+    def op_resume():
+        send("continue\n")
+        time.sleep(1.0)
+
+    def attach_ptr(name):
+        op_stop(); op_cmd("attach ptr " + name); op_resume()
+
+    def detach_ptr():
+        op_stop(); op_cmd("detach ptr"); op_resume()
+
+    def show_ptr_eof(expect_pos):
+        global checks
+        op_stop()
+        seg = op_cmd("show ptr")
+        assert ("position " + str(expect_pos)).encode() in seg, seg
+        assert b"EOF" in seg, seg
+        checks += 1
+        op_resume()
+
+    check("LOAD", "?TAPE")
+    check("65 TAPE!", "?TAPE")
+    check("16 P@ .", "0 ")
+    check("24 P@ .", "0 ")
+
+    prog = b"\\ F3 SOURCE TAPE\r\n: CUBE DUP DUP * * ;\n( PAREN COMMENT ) : SEVEN 7 ;\r\n: BIG\n DUP * ( SQUARE IT )\n 10 * ;\n: GREET .\" LOADED\" ;\nGREET\n"
+    with open(os.path.join(work, "forth_prog.tape"), "wb") as f:
+        f.write(prog)
+    attach_ptr("forth_prog.tape")
+    check("16 P@ .", "3 ")
+    send("LOAD\r")
+    seg = wait_for(b"OK ")
+    assert b"LOADED" in seg, seg
+    checks += 1
+    show_ptr_eof(len(prog))
+    check("5 CUBE .", "125 ")
+    check("SEVEN .", "7 ")
+    check("5 BIG .", "250 ")
+    check("GREET", "LOADED")
+    detach_ptr()
+
+    errt = b": OKW 111 ;\nOKW .\nNOSUCHWORD\n: LATE 222 ;\n"
+    err_pos = len(b": OKW 111 ;\nOKW .\nNOSUCHWORD\n")
+    with open(os.path.join(work, "forth_err.tape"), "wb") as f:
+        f.write(errt)
+    attach_ptr("forth_err.tape")
+    send("LOAD\r")
+    seg = wait_for(b"OK ")
+    assert b"111 " in seg, seg
+    assert b"NOSUCHWORD ?" in seg, seg
+    assert b"TAPE LINE 3" in seg, seg
+    checks += 1
+    op_stop()
+    seg = op_cmd("show ptr")
+    assert ("position " + str(err_pos)).encode() in seg, seg
+    checks += 1
+    op_resume()
+    check("OKW .", "111 ")
+    check("LATE", "LATE ?")
+    check("1 2 + .", "3 ")
+    detach_ptr()
+    check("LOAD", "?TAPE")
 
     send("BYE\r")
     wait_for(b"Guest halted")

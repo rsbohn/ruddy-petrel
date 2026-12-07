@@ -1,4 +1,4 @@
-; Ruddy Petrel FORTH/86 kernel V0.1 (milestones F1 + F2)
+; Ruddy Petrel FORTH/86 kernel V0.1 (milestones F1 + F2 + F3)
 ; eForth model, fig-FORTH surface. See docs/forth.md.
 ; Assembled standalone with org 0 and incbin'ed into forth.rom by
 ; rom/forth.asm; the ROM bootstrap copies this image to RAM segment
@@ -15,6 +15,8 @@
 ; - UM* and UM/MOD are code words (the 8086 has MUL/DIV; several
 ;   eForth ports do the same). - 1+ 1- NEGATE INVERT * are threaded.
 ; - = < > 0= are code words.
+; - F3 adds LOAD: a tape line reader feeding TIB, reusing interp_line,
+;   with V_TLINE counting lines for error reports (abort_to_quit).
 ; - F2 adds ?STACK (line-end stack/return-stack balance check in
 ;   the interpreter) and ?FULL (pre-write dictionary room check,
 ;   dp_room, on every compile/store path).
@@ -28,11 +30,13 @@ V_STATE  equ 0xC004        ; 0 interpret, 1 compile
 V_BASE   equ 0xC006
 V_TOIN   equ 0xC008        ; >IN, offset into TIB
 V_TIBLEN equ 0xC00A
-V_SRC    equ 0xC00C        ; input source: 0 console (tape is F3)
+V_SRC    equ 0xC00C        ; input source: 0 console, 1 tape (F3 LOAD)
 V_HLD    equ 0xC00E        ; pictured-output pointer
 V_SAVESI equ 0xC010        ; SI save for parsing/compiling words
 V_RAMSIG equ 0xC012        ; warm-start signature
 V_LEAVE  equ 0xC014        ; LEAVE chain head while compiling a DO loop
+V_TLINE  equ 0xC016        ; F3: current tape line number (LOAD)
+V_TFLAGS equ 0xC018        ; F3: tape reader flags, bit0 = skip LF after CR
 TIB      equ 0xC100        ; 128 bytes
 WORDBUF  equ 0xC180        ; counted word being parsed/found/created
 HOLDEND  equ 0xC200        ; pictured digits grow down from here
@@ -422,6 +426,19 @@ tape_error:
         call puts
         jmp abort_to_quit
 tapeq:  db "?TAPE",13,10,0
+
+defcode "LOAD", W_LOAD
+        cmp word [V_SRC],0
+        jne load_busy           ; nested LOAD: out of scope, ignore
+        in al,0x10
+        test al,0x02            ; PTR mounted?
+        jz tape_error           ; no: ?TAPE
+        mov word [V_SRC],1
+        mov word [V_TLINE],0
+        mov word [V_TFLAGS],0
+        jmp load_next_line
+load_busy:
+        jmp next
 
 ; ================= F1 code-word helpers =================
 
@@ -1572,8 +1589,11 @@ quit_loop:
 
 abort_to_quit:
         mov sp,SP0
+        cmp word [V_SRC],0
+        je .srcok
+        call print_tape_line    ; error on tape: report its line
         mov word [V_SRC],0
-        jmp quit_loop
+.srcok: jmp quit_loop
 
 err_full:
         mov si,fullq
@@ -1723,8 +1743,100 @@ interp_done:
         jb .bad
         cmp bp,RP0
         jne .bad
+        cmp word [V_SRC],0
+        jne load_next_line      ; F3: tape source, fetch next line
         jmp quit_loop.line
 .bad:   jmp err_stack
+
+; ================= tape LOAD (F3) =================
+; load_next_line is jumped to (never called) from W_LOAD, and from
+; interp_done while V_SRC=1. tape_read_line returns before any
+; interpreting starts, so no return address ever sits on the data
+; stack while Forth runs (the F2 quit_loop rule).
+load_next_line:
+        call tape_read_line
+        test ax,ax
+        jnz load_eof
+        jmp interp_line
+load_eof:
+        mov word [V_SRC],0
+        jmp quit_loop.line
+
+; tape_read_line: fill TIB with one line from PTR. A line ends at CR,
+; LF, CRLF, or the end-of-tape status bit (EOF is never a data byte);
+; a final unterminated line is still delivered. Tabs become spaces
+; and a-z uppercases, matching the console reader. Increments
+; V_TLINE per line delivered. Returns AX=0 with a line ready, AX=1
+; at end of tape with no line. Clobbers BX,CX,DI.
+tape_read_line:
+        mov di,TIB
+        xor bx,bx
+.trl:   in al,0x10
+        test al,0x04            ; end of tape?
+        jnz .eof
+        test al,0x01            ; byte available?
+        jz .trl
+        in al,0x11
+        test byte [V_TFLAGS],1  ; swallow the LF of a CRLF pair
+        jz .char
+        and byte [V_TFLAGS],0xFE
+        cmp al,10
+        je .trl
+.char:  cmp al,13
+        je .cr
+        cmp al,10
+        je .fin
+        cmp al,9
+        jne .up
+        mov al,32
+.up:    cmp al,97
+        jb .store
+        cmp al,122
+        ja .store
+        sub al,32
+.store: cmp bx,127
+        jae .trl                ; overlong line: discard to its end
+        mov [di],al
+        inc di
+        inc bx
+        jmp .trl
+.cr:    or byte [V_TFLAGS],1
+.fin:   mov byte [di],0
+        mov [V_TIBLEN],bx
+        mov word [V_TOIN],0
+        inc word [V_TLINE]
+        xor ax,ax
+        ret
+.eof:   test bx,bx
+        jnz .fin                ; deliver the partial last line
+        mov ax,1
+        ret
+
+; print_tape_line: print TAPE LINE + V_TLINE in decimal + CRLF.
+; Called from abort_to_quit with SP already reset.
+print_tape_line:
+        mov si,tapelinestr
+        call puts
+        mov ax,[V_TLINE]
+        xor cx,cx
+        mov bx,10
+.div:   xor dx,dx
+        div bx
+        push dx
+        inc cx
+        test ax,ax
+        jnz .div
+.out:   pop ax
+        add al,48
+        call emit_al
+        dec cx
+        jnz .out
+        mov al,13
+        call emit_al
+        mov al,10
+        call emit_al
+        ret
+tapelinestr: db "TAPE LINE ",0
 
 exec_cell:
         dw 0
