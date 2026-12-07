@@ -89,7 +89,13 @@ public sealed class Machine
 /// by the host; output goes to a host callback (default: stdout).</summary>
 public sealed class ConsoleDevice
 {
+    // Fed by the host input thread, drained by the CPU thread: every
+    // access is locked. An unsynchronized Queue<byte> here corrupted
+    // input under burst feeding (bytes lost, duplicated, or replayed
+    // from earlier lines) — the host used to drip-feed one read() per
+    // byte, which kept the race window too small to notice.
     private readonly Queue<byte> _input = new();
+    private readonly object _inputLock = new();
     public Action<byte> Output { get; set; } = _ => { };
     public bool Error { get; private set; }
 
@@ -98,18 +104,18 @@ public sealed class ConsoleDevice
         get
         {
             byte s = 0;
-            if (_input.Count > 0) s |= 0x01; // input available
+            lock (_inputLock) { if (_input.Count > 0) s |= 0x01; } // input available
             s |= 0x02;                        // output ready (always, host terminal)
             if (Error) s |= 0x80;
             return s;
         }
     }
 
-    public void FeedInput(byte b) => _input.Enqueue(b);
-    public void FeedInput(string text) { foreach (char c in text) _input.Enqueue((byte)c); }
-    public int PendingInput => _input.Count;
+    public void FeedInput(byte b) { lock (_inputLock) _input.Enqueue(b); }
+    public void FeedInput(string text) { lock (_inputLock) { foreach (char c in text) _input.Enqueue((byte)c); } }
+    public int PendingInput { get { lock (_inputLock) return _input.Count; } }
 
-    public byte ReadData() => _input.Count > 0 ? _input.Dequeue() : (byte)0;
+    public byte ReadData() { lock (_inputLock) return _input.Count > 0 ? _input.Dequeue() : (byte)0; }
     public void WriteData(byte b) => Output(b);
 }
 

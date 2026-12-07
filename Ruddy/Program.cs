@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Ruddy;
 
@@ -7,9 +8,19 @@ using Ruddy;
 // One background thread owns stdin. While the guest runs, bytes go to
 // the guest console queue and byte 05h (Ctrl-E) requests a stop and is
 // never delivered to the guest. While stopped, bytes are assembled
-// into command lines. Note: on a canonical-mode terminal Ctrl-E only
-// takes effect once the line is sent; that is a host-terminal limit,
-// not a guest-visible behaviour.
+// into command lines.
+//
+// Terminal handling: stdin is read through a plain file stream, NOT
+// Console.OpenStandardInput — .NET's console layer switches a tty to
+// raw mode (ICANON/ECHO off) on its own schedule partway through a
+// session, which changed the feel of interactive use mid-session
+// (canonical line editing one minute, per-keystroke reads the next).
+// Instead, when stdin is a tty, TermiosGuard puts it into raw mode
+// (no canonical buffering, no local echo, ISIG kept so Ctrl-C still
+// interrupts) before the first read and restores the original mode
+// on exit. Behaviour is then the same from the first keystroke to
+// the last: the guest echoes its own input, the operator console
+// echoes in software, and Ctrl-E takes effect immediately.
 
 string romPath = "diag.rom";
 string tapeDir = "./tapes";
@@ -29,7 +40,10 @@ machine.LoadRom(File.ReadAllBytes(romPath));
 var outputLock = new object();
 machine.Console.Output = b => { lock (outputLock) { Console.Out.Write((char)b); Console.Out.Flush(); } };
 
-using var host = new HostInput(machine);
+// Set the terminal mode before the first read and keep it for the
+// whole session; restored on exit (see TermiosGuard below).
+using var termios = TermiosGuard.TryInstall();
+using var host = new HostInput(machine, OpenRawStdin(), termios is not null);
 host.Start();
 
 Console.WriteLine("Ruddy Petrel Simulator V0.1");
@@ -150,9 +164,20 @@ bool TryTapePath(string name, out string full, out string why)
     return true;
 }
 
+// Read stdin as a plain file so .NET's console layer never manages
+// the terminal mode (see the header comment). Falls back to the
+// console stream if /dev/stdin cannot be opened.
+static Stream OpenRawStdin()
+{
+    try { return new FileStream("/dev/stdin", FileMode.Open, FileAccess.Read, FileShare.Read); }
+    catch { return Console.OpenStandardInput(); }
+}
+
 sealed class HostInput : IDisposable
 {
     private readonly Machine _machine;
+    private readonly Stream _input;
+    private readonly bool _echo; // stdin is a tty in raw mode: echo operator input in software
     private readonly Queue<string> _lines = new();
     private readonly object _lock = new();
     private Thread? _thread;
@@ -160,7 +185,12 @@ sealed class HostInput : IDisposable
     public volatile bool StopRequested;
     private bool _eof;
 
-    public HostInput(Machine machine) => _machine = machine;
+    public HostInput(Machine machine, Stream input, bool echo)
+    {
+        _machine = machine;
+        _input = input;
+        _echo = echo;
+    }
 
     public void Start()
     {
@@ -168,29 +198,56 @@ sealed class HostInput : IDisposable
         _thread.Start();
     }
 
+    private void Echo(string s)
+    {
+        if (!_echo) return;
+        Console.Out.Write(s);
+        Console.Out.Flush();
+    }
+
     private void ReadLoop()
     {
         var sb = new StringBuilder();
+        bool afterCr = false; // swallow the LF of a CRLF pair
         try
         {
             int b;
-            var input = Console.OpenStandardInput();
-            while ((b = input.ReadByte()) >= 0)
+            while ((b = _input.ReadByte()) >= 0)
             {
                 if (GuestRunning)
                 {
                     if (b == 0x05) { StopRequested = true; } // Ctrl-E: host only
                     else _machine.Console.FeedInput((byte)b);
+                    continue;
                 }
-                else
+                // Operator console: bytes arrive one at a time (raw
+                // mode), so line editing lives here, not in the tty.
+                if (b == '\n' && afterCr) { afterCr = false; continue; }
+                afterCr = b == '\r';
+                if (b == '\r' || b == '\n')
                 {
-                    if (b == '\n')
-                    {
-                        lock (_lock) { _lines.Enqueue(sb.ToString()); Monitor.PulseAll(_lock); }
-                        sb.Clear();
-                    }
-                    else if (b != '\r') sb.Append((char)b);
+                    Echo("\n");
+                    lock (_lock) { _lines.Enqueue(sb.ToString()); Monitor.PulseAll(_lock); }
+                    sb.Clear();
                 }
+                else if (b == 0x7F || b == 0x08) // DEL / BS
+                {
+                    if (sb.Length > 0) { sb.Length--; Echo("\b \b"); }
+                }
+                else if (b == 0x15) // Ctrl-U: kill the line
+                {
+                    while (sb.Length > 0) { sb.Length--; Echo("\b \b"); }
+                }
+                else if (b == 0x04 && sb.Length == 0) // Ctrl-D on an empty line: EOF
+                {
+                    break;
+                }
+                else if (b >= 0x20 || b == '\t')
+                {
+                    sb.Append((char)b);
+                    Echo(((char)b).ToString());
+                }
+                // other control bytes are ignored at the operator prompt
             }
         }
         catch { /* stdin gone */ }
@@ -212,4 +269,70 @@ sealed class HostInput : IDisposable
 
     public void ClearStop() => StopRequested = false;
     public void Dispose() { }
+}
+
+// Owns the terminal mode for stdin when it is a tty: raw mode
+// (ICANON/ECHO off so the guest and the operator console do their
+// own echo, IXON/IXOFF off so Ctrl-S/Ctrl-Q are ordinary bytes,
+// ISIG left on so Ctrl-C still interrupts) from startup until exit,
+// when the saved mode is restored — including on SIGINT/SIGTERM,
+// via the signal registrations, and on ProcessExit as a backstop.
+// A no-op when stdin is not a tty (pipes, the battery harness).
+sealed class TermiosGuard : IDisposable
+{
+    private const int TCSANOW = 0;
+    private const uint IXON = 0x0400, IXOFF = 0x1000;   // c_iflag, offset 0
+    private const uint ICANON = 0x0002, ECHO = 0x0008;  // c_lflag, offset 12
+    private const int CC_OFF = 17, VTIME = 5, VMIN = 6; // c_cc offsets
+
+    [DllImport("libc", SetLastError = true)] private static extern int isatty(int fd);
+    [DllImport("libc", SetLastError = true)] private static extern int tcgetattr(int fd, byte[] termios);
+    [DllImport("libc", SetLastError = true)] private static extern int tcsetattr(int fd, int action, byte[] termios);
+
+    private static byte[]? _saved;
+    private readonly List<PosixSignalRegistration> _signals = new();
+    private bool _disposed;
+
+    private TermiosGuard() { }
+
+    public static TermiosGuard? TryInstall()
+    {
+        try
+        {
+            if (isatty(0) != 1) return null;
+            var original = new byte[60]; // glibc struct termios
+            if (tcgetattr(0, original) != 0) return null;
+            var raw = (byte[])original.Clone();
+            uint iflag = BitConverter.ToUInt32(raw, 0);
+            uint lflag = BitConverter.ToUInt32(raw, 12);
+            BitConverter.GetBytes(iflag & ~(IXON | IXOFF)).CopyTo(raw, 0);
+            BitConverter.GetBytes(lflag & ~(ICANON | ECHO)).CopyTo(raw, 12);
+            raw[CC_OFF + VMIN] = 1;
+            raw[CC_OFF + VTIME] = 0;
+            if (tcsetattr(0, TCSANOW, raw) != 0) return null;
+            _saved = original;
+            var guard = new TermiosGuard();
+            foreach (var sig in new[] { PosixSignal.SIGINT, PosixSignal.SIGTERM })
+                guard._signals.Add(PosixSignalRegistration.Create(sig, _ => Restore()));
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Restore();
+            return guard;
+        }
+        catch { return null; } // no libc / not a Unix tty: run unguarded
+    }
+
+    private static void Restore()
+    {
+        var saved = _saved;
+        if (saved is null) return;
+        _saved = null;
+        try { tcsetattr(0, TCSANOW, saved); } catch { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Restore();
+        foreach (var s in _signals) s.Dispose();
+    }
 }
