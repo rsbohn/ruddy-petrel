@@ -8,6 +8,7 @@ focal.rom: focal.asm
 
 forth_kernel.bin: forth_kernel.asm
 	nasm -f bin -o forth_kernel.bin forth_kernel.asm
+	python3 ../scripts/patch_build_id.py forth_kernel.bin
 
 forth.rom: forth.asm forth_kernel.bin
 	nasm -f bin -o forth.rom forth.asm

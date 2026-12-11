@@ -1,4 +1,4 @@
-; Ruddy Petrel FORTH/86 kernel V0.1 (milestones F1 + F2 + F3)
+; Ruddy Petrel FORTH/86 kernel V0.1 (milestones F1 + F2 + F3 + F4)
 ; eForth model, fig-FORTH surface. See docs/forth.md.
 ; Assembled standalone with org 0 and incbin'ed into forth.rom by
 ; rom/forth.asm; the ROM bootstrap copies this image to RAM segment
@@ -17,6 +17,16 @@
 ; - = < > 0= are code words.
 ; - F3 adds LOAD: a tape line reader feeding TIB, reusing interp_line,
 ;   with V_TLINE counting lines for error reports (abort_to_quit).
+; - F4 adds SAVE/RESTORE: the RPF1 binary dictionary image of
+;   docs/forth.md, punched to PTP / read from PTR. Both the kernel
+;   build ID and the image checksum are CRC-16/CCITT-FALSE
+;   (poly 0x1021, init 0xFFFF, no reflection, no final XOR). The
+;   build ID is the CRC of the whole kernel image with the two
+;   build-ID bytes themselves taken as zero; it is patched into
+;   the assembled binary at build time by
+;   scripts/patch_build_id.py (see rom/Makefile). The image
+;   checksum is the CRC over header bytes 6-13 with the checksum
+;   field itself (bytes 12-13) taken as zero, then the payload.
 ; - F2 adds ?STACK (line-end stack/return-stack balance check in
 ;   the interpreter) and ?FULL (pre-write dictionary room check,
 ;   dp_room, on every compile/store path).
@@ -37,6 +47,9 @@ V_RAMSIG equ 0xC012        ; warm-start signature
 V_LEAVE  equ 0xC014        ; LEAVE chain head while compiling a DO loop
 V_TLINE  equ 0xC016        ; F3: current tape line number (LOAD)
 V_TFLAGS equ 0xC018        ; F3: tape reader flags, bit0 = skip LF after CR
+V_CRC    equ 0xC01A        ; F4: CRC accumulator (SAVE/RESTORE)
+V_CKSUM  equ 0xC01C        ; F4: expected image checksum (RESTORE)
+HDRBUF   equ 0xC040        ; F4: 16-byte RPF1 image header buffer
 TIB      equ 0xC100        ; 128 bytes
 WORDBUF  equ 0xC180        ; counted word being parsed/found/created
 HOLDEND  equ 0xC200        ; pictured digits grow down from here
@@ -47,6 +60,15 @@ RAMSIG   equ 0x5250        ; 'RP'
 ; ---- entry points: 0 = cold, 3 = warm ----
         jmp cold
         jmp warm
+
+; ---- kernel build ID (F4) ----
+; Patched at build time by scripts/patch_build_id.py: the word
+; between the BID> and <BID sentinels holds CRC-16/CCITT-FALSE of
+; the entire kernel image, computed with these two bytes zeroed.
+; The sentinels let the patch script find the field at any offset.
+        db "BID>"
+kernel_build_id: dw 0
+        db "<BID"
 
 cold:
         cli
@@ -440,6 +462,238 @@ defcode "LOAD", W_LOAD
 load_busy:
         jmp next
 
+; ================= binary persistence (F4) =================
+; SAVE punches the user dictionary to PTP as one RPF1 image;
+; RESTORE reads one back from PTR. Format and semantics are in
+; docs/forth.md. CRC-16/CCITT-FALSE throughout (see header note).
+
+; crc16_byte: AX = CRC, DL = byte -> AX = new CRC. Clobbers CX, DL.
+crc16_byte:
+        xor ah,dl
+        mov cx,8
+.cb:    shl ax,1
+        jnc .cn
+        xor ax,0x1021
+.cn:    loop .cb
+        ret
+
+; crc16_range: SI = address, BX = count, AX = initial CRC ->
+; AX = final CRC. Clobbers CX, DL; preserves SI end state not used.
+crc16_range:
+        test bx,bx
+        jz .cd
+        mov dl,[si]             ; not lodsb: AL is the CRC low byte
+        inc si
+        push bx
+        push si
+        call crc16_byte
+        pop si
+        pop bx
+        dec bx
+        jmp crc16_range
+.cd:    ret
+
+; punch_byte: AL = byte to PTP (mounted/ready checked by caller).
+; Preserves AX, BX, CX, SI, DI.
+punch_byte:
+.pb:    push ax
+        in al,0x18
+        test al,0x01
+        pop ax
+        jz .pb
+        out 0x19,al
+        ret
+
+; tape_byte: -> AL = next PTR byte, carry clear; carry set at end
+; of tape. Clobbers AX only.
+tape_byte:
+.tb:    in al,0x10
+        test al,0x04
+        jnz .te
+        test al,0x01
+        jz .tb
+        in al,0x11
+        clc
+        ret
+.te:    stc
+        ret
+
+; print_dec_ax: print AX as unsigned decimal. Clobbers AX, BX, CX, DX.
+print_dec_ax:
+        xor cx,cx
+        mov bx,10
+.pd:    xor dx,dx
+        div bx
+        push dx
+        inc cx
+        test ax,ax
+        jnz .pd
+.po:    pop ax
+        add al,48
+        call emit_al
+        dec cx
+        jnz .po
+        ret
+bytesstr: db " BYTES",0
+
+err_ver:
+        mov si,verq
+        call puts
+        jmp abort_to_quit
+verq:   db "?VER",13,10,0
+defcode "SAVE", W_SAVE
+        push si                 ; code words must preserve SI (IP)
+        cmp word [V_SRC],0
+        je .sv1
+        jmp tape_error          ; SAVE while LOADing: ?TAPE
+.sv1:   in al,0x18
+        test al,0x02            ; PTP mounted?
+        jnz .sv2
+        jmp tape_error
+.sv2:   test al,0x01            ; PTP ready?
+        jnz .sv3
+        jmp tape_error
+.sv3:
+        mov di,HDRBUF
+        mov word [di],0x5052    ; "RP"
+        mov word [di+2],0x3146  ; "F1"
+        mov ax,[kernel_build_id]
+        mov [di+4],ax
+        mov word [di+6],kernel_end
+        mov ax,[V_DP]
+        sub ax,kernel_end
+        mov [di+8],ax           ; length
+        mov ax,[V_LATEST]
+        mov [di+10],ax
+        mov word [di+12],0      ; checksum: zero while computing
+        mov word [di+14],0      ; reserved
+        mov si,HDRBUF+6
+        mov bx,8
+        mov ax,0xFFFF
+        call crc16_range        ; header bytes 6-13 (12-13 zero)
+        mov si,kernel_end
+        mov bx,[HDRBUF+8]
+        call crc16_range        ; payload
+        mov [HDRBUF+12],ax
+        mov si,HDRBUF
+        mov cx,16
+.hl:    lodsb
+        call punch_byte
+        dec cx
+        jnz .hl
+        mov si,kernel_end
+        mov cx,[HDRBUF+8]
+        test cx,cx
+        jz .cnt
+.pl:    lodsb
+        call punch_byte
+        dec cx
+        jnz .pl
+.cnt:   mov ax,[HDRBUF+8]
+        add ax,16
+        call print_dec_ax
+        mov si,bytesstr
+        call puts
+        pop si
+        jmp next
+.srcbad: jmp tape_error
+defcode "RESTORE", W_RESTORE
+        mov sp,SP0              ; prompt-level: ABORT stack reset
+        mov bp,RP0
+        push si                 ; code words must preserve SI (IP)
+        cmp word [V_SRC],0
+        je .rs1
+        jmp tape_error          ; RESTORE while LOADing: ?TAPE
+.rs1:   in al,0x10
+        test al,0x02            ; PTR mounted?
+        jnz .rs2
+        jmp tape_error
+.rs2:
+        mov di,HDRBUF
+        mov cx,16
+.hl:    call tape_byte
+        jnc .rs3
+        jmp tape_error          ; EOF in header: ?TAPE, no change
+.rs3:
+        mov [di],al
+        inc di
+        dec cx
+        jnz .hl
+        cmp word [HDRBUF],0x5052
+        je .rv1
+        jmp err_ver
+.rv1:
+        cmp word [HDRBUF+2],0x3146
+        je .rv2
+        jmp err_ver
+.rv2:
+        mov ax,[HDRBUF+4]
+        cmp ax,[kernel_build_id]
+        je .rv3
+        jmp err_ver
+.rv3:
+        cmp word [HDRBUF+6],kernel_end
+        je .rv4
+        jmp err_ver
+.rv4:
+        mov ax,[HDRBUF+8]       ; length: origin+length must fit
+        add ax,kernel_end
+        jnc .rv5
+        jmp err_ver
+.rv5:   cmp ax,0xC000
+        jbe .rv6
+        jmp err_ver
+.rv6:
+        mov ax,[HDRBUF+12]
+        mov [V_CKSUM],ax
+        mov si,HDRBUF+6
+        mov bx,6
+        mov ax,0xFFFF
+        call crc16_range        ; header bytes 6-11
+        mov dl,0
+        call crc16_byte         ; checksum field as zero (12)
+        mov dl,0
+        call crc16_byte         ; (13)
+        mov [V_CRC],ax
+        mov di,kernel_end
+        mov cx,[HDRBUF+8]
+        test cx,cx
+        jz .fin
+.pl:    call tape_byte
+        jc .crcfail             ; EOF mid-payload
+        mov [di],al
+        inc di
+        push cx
+        push di
+        mov dl,al
+        mov ax,[V_CRC]
+        call crc16_byte
+        mov [V_CRC],ax
+        pop di
+        pop cx
+        dec cx
+        jnz .pl
+.fin:   mov ax,[V_CRC]
+        cmp ax,[V_CKSUM]
+        jne .crcfail
+        mov ax,[HDRBUF+6]
+        add ax,[HDRBUF+8]
+        mov [V_DP],ax
+        mov ax,[HDRBUF+10]
+        mov [V_LATEST],ax
+        mov ax,[HDRBUF+8]
+        add ax,16
+        call print_dec_ax
+        mov si,bytesstr
+        call puts
+        pop si
+        jmp next
+.crcfail:
+        mov word [V_DP],kernel_end
+        mov word [V_LATEST],LATEST0
+        jmp tape_error          ; ?TAPE, dictionary reset to empty
+.srcbad: jmp tape_error
+
 ; ================= F1 code-word helpers =================
 
 defcode "UM*", W_UMSTAR
@@ -475,16 +729,22 @@ defcode "-", W_MINUS
 defcode "/", W_DIVIDE
         pop bx
         pop ax
-        cwd
-        idiv bx
+        xor dx,dx               ; sign-extend AX into DX by hand:
+        test ax,ax              ; the emulator CWD also ORs in the
+        jns .sgn                ; stale SF flag, so / MOD /MOD must
+        dec dx                  ; not use it (real 8086 CWD is fine)
+.sgn:   idiv bx
         push ax
         jmp next
 
 defcode "MOD", W_MOD
         pop bx
         pop ax
-        cwd
-        idiv bx
+        xor dx,dx               ; sign-extend AX into DX by hand:
+        test ax,ax              ; the emulator CWD also ORs in the
+        jns .sgn                ; stale SF flag, so / MOD /MOD must
+        dec dx                  ; not use it (real 8086 CWD is fine)
+.sgn:   idiv bx
         push dx
         jmp next
 
@@ -767,8 +1027,11 @@ defcode "-ROT", W_NROT
 defcode "/MOD", W_DIVMOD
         pop bx
         pop ax
-        cwd
-        idiv bx
+        xor dx,dx               ; sign-extend AX into DX by hand:
+        test ax,ax              ; the emulator CWD also ORs in the
+        jns .sgn                ; stale SF flag, so / MOD /MOD must
+        dec dx                  ; not use it (real 8086 CWD is fine)
+.sgn:   idiv bx
         push dx
         push ax
         jmp next

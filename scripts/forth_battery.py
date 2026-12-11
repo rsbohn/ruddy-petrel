@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FORTH/86 battery (F1+F2+F3): boot the Forth ROM in the emulator, run a
+"""FORTH/86 battery (F1+F2+F3+F4): boot the Forth ROM in the emulator, run a
 series of console lines, and check each line's output before the next
 OK prompt. Covers the 37 primitives through the interpreter: stack
 words, arithmetic, colon definitions, VARIABLE/CONSTANT, DO..LOOP and
@@ -281,6 +281,175 @@ try:
     check("1 2 + .", "3 ")
     detach_ptr()
     check("LOAD", "?TAPE")
+
+    # ---- F4: binary SAVE / RESTORE ----
+    import binascii, re, struct
+    def attach_ptp(name):
+        path = os.path.join(work, name)
+        if os.path.exists(path):
+            os.remove(path)
+        op_stop(); op_cmd("attach ptp " + name); op_resume()
+    def detach_ptp():
+        op_stop(); op_cmd("detach ptp"); op_resume()
+    def show_ptp_pos(expect_pos):
+        global checks
+        op_stop()
+        seg = op_cmd("show ptp")
+        assert ("position " + str(expect_pos)).encode() in seg, seg
+        checks += 1
+        op_resume()
+    def run_save():
+        send("SAVE\r")
+        seg = wait_for(b"OK ")
+        m = re.search(rb"(\d+) BYTES", seg)
+        assert m, seg
+        return int(m.group(1))
+    def run_restore(expect):
+        global checks
+        send("RESTORE\r")
+        seg = wait_for(b"OK ")
+        assert expect.encode() in seg, seg
+        checks += 1
+        return seg
+
+    check("SAVE", "?TAPE")
+    check("RESTORE", "?TAPE")
+    check(": SQ DUP * ;", "OK ")
+    check(": ANSWER 42 ;", "OK ")
+    check("VARIABLE CNT", "OK ")
+    check("7 CNT !", "OK ")
+    attach_ptp("forth_img1.tape")
+    total1 = run_save(); checks += 1
+    show_ptp_pos(total1)
+    detach_ptp()
+    img1 = open(os.path.join(work, "forth_img1.tape"), "rb").read()
+    assert len(img1) == total1, (len(img1), total1)
+    checks += 1
+    assert img1[:4] == b"RPF1", img1[:4]
+    bid, origin, length, latest, cksum = struct.unpack("<HHHHH", img1[4:14])
+    assert length == len(img1) - 16
+    assert cksum == binascii.crc_hqx(img1[6:12] + b"\0\0" + img1[16:], 0xFFFF)
+    checks += 1
+    rombytes = open(rom, "rb").read()
+    koff = rombytes.find(b"BID>")
+    assert koff >= 0
+    rom_bid = rombytes[koff + 4] | (rombytes[koff + 5] << 8)
+    assert bid == rom_bid, (bid, rom_bid)
+    checks += 1
+    # reboot to an empty dictionary, RESTORE, re-run
+    op_stop()
+    send("boot\n")
+    seg = wait_for(b"OK ")
+    assert b"FORTH/86 V0.1" in seg, seg
+    checks += 1
+    check("SQ", "SQ ?")
+    attach_ptr("forth_img1.tape")
+    run_restore(f"{total1} BYTES")
+    check("5 SQ .", "25 ")
+    check("ANSWER .", "42 ")
+    check("CNT @ .", "7 ")
+    # re-punch after restore: byte-identical image
+    attach_ptp("forth_img2.tape")
+    total2 = run_save(); checks += 1
+    assert total2 == total1, (total2, total1)
+    detach_ptp()
+    img2 = open(os.path.join(work, "forth_img2.tape"), "rb").read()
+    assert img2 == img1
+    checks += 1
+    detach_ptr()
+    # ?VER on tampered headers; dictionary must be unchanged
+    for name, off in (("forth_bad_magic.tape", 0),
+                      ("forth_bad_bid.tape", 4),
+                      ("forth_bad_origin.tape", 6)):
+        bad = bytearray(img1)
+        bad[off] ^= 0xFF
+        with open(os.path.join(work, name), "wb") as f:
+            f.write(bytes(bad))
+        attach_ptr(name)
+        run_restore("?VER")
+        check("5 SQ .", "25 ")
+        detach_ptr()
+    # CRC failure: flipped payload byte -> ?TAPE, empty dictionary,
+    # kernel intact and console still working
+    bad = bytearray(img1)
+    bad[-1] ^= 0xFF
+    with open(os.path.join(work, "forth_bad_crc.tape"), "wb") as f:
+        f.write(bytes(bad))
+    attach_ptr("forth_bad_crc.tape")
+    run_restore("?TAPE")
+    check("SQ", "SQ ?")
+    check("1 2 + .", "3 ")
+    detach_ptr()
+    check("RESTORE", "?TAPE")
+    check("SAVE", "?TAPE")
+    # ---- F4: integer Mandelbrot benchmark (scale 64, cap 20) ----
+    msrc = (
+        "\\ MANDELBROT, FIXED POINT SCALE 64\n"
+        "VARIABLE XR VARIABLE YR VARIABLE ZR VARIABLE ZI VARIABLE NN\n"
+        ": ESC ZR @ ABS 128 > ZI @ ABS 128 > OR\n"
+        " ZR @ DUP * ZI @ DUP * + 16384 U> OR ;\n"
+        ": MAND 0 ZR ! 0 ZI ! 0 NN !\n"
+        " BEGIN ESC NN @ 20 = OR 0= WHILE\n"
+        " ZR @ ZI @ * 32 / YR @ +\n"
+        " ZR @ DUP * ZI @ DUP * - 64 / XR @ +\n"
+        " ZR ! ZI ! 1 NN +! REPEAT NN @ ;\n"
+        ": MCH DUP 20 = IF DROP 35 EMIT EXIT THEN\n"
+        " DUP 2 < IF DROP 32 EMIT EXIT THEN\n"
+        " DUP 4 < IF DROP 46 EMIT EXIT THEN\n"
+        " DUP 6 < IF DROP 58 EMIT EXIT THEN\n"
+        " DUP 9 < IF DROP 45 EMIT EXIT THEN\n"
+        " DUP 12 < IF DROP 61 EMIT EXIT THEN\n"
+        " DUP 16 < IF DROP 43 EMIT EXIT THEN\n"
+        " DROP 42 EMIT ;\n"
+        ": MANDEL -64 64 DO I YR !\n"
+        " 65 -128 DO I XR ! MAND MCH 4 +LOOP CR\n"
+        " -8 +LOOP ;\n"
+    )
+    with open(os.path.join(work, "forth_mandel.tape"), "wb") as f:
+        f.write(msrc.encode())
+    attach_ptr("forth_mandel.tape")
+    send("LOAD\r")
+    seg = wait_for(b"OK ")
+    assert b"TAPE LINE" not in seg, seg
+    checks += 1
+    detach_ptr()
+    def tdiv(a, b):
+        q = abs(a) // abs(b)
+        return q if (a < 0) == (b < 0) else -q
+    def mcount(cr, ci):
+        zr = zi = n = 0
+        while True:
+            esc = abs(zr) > 128 or abs(zi) > 128 or zr * zr + zi * zi > 16384
+            if esc or n == 20:
+                return n
+            nzi = tdiv(zr * zi, 32) + ci
+            nzr = tdiv(zr * zr - zi * zi, 64) + cr
+            zr, zi = nzr, nzi
+            n += 1
+    def mch(n):
+        if n == 20: return "#"
+        if n < 2: return " "
+        if n < 4: return "."
+        if n < 6: return ":"
+        if n < 9: return "-"
+        if n < 12: return "="
+        if n < 16: return "+"
+        return "*"
+    rows = []
+    ci = 64
+    while ci >= -64:
+        rows.append("".join(mch(mcount(cr, ci)) for cr in range(-128, 65, 4)))
+        ci -= 8
+    expected = ("\r\n".join(rows) + "\r\n").encode()
+    t0 = time.time()
+    send("MANDEL\r")
+    seg = wait_for(b"OK ", timeout=300)
+    mandel_secs = time.time() - t0
+    body = seg.split(b"\r\n", 1)[1] if b"\r\n" in seg else seg
+    assert expected in body, f"mandelbrot mismatch:\n{body!r}\nexpected:\n{expected!r}"
+    checks += 1
+    print(f"MANDELBROT: output verified ({len(rows)}x{len(rows[0])}), "
+          f"{mandel_secs:.2f}s wall host-side (send -> OK)")
 
     send("BYE\r")
     wait_for(b"Guest halted")
