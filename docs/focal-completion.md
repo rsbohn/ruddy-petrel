@@ -341,35 +341,191 @@ Battery 276 -> 336 PASS / 0 FAIL on quack (one check updated:
 FZZZ); ROM 65,536 bytes, rebuild byte-identical, zero 0F 8x
 in the listing, cpu 8086 standing guard.
 
-### M6.5 -- acceptance, and what is left to rule
+### M6.5 -- full semicolons + DEC three-way IF, calendar probe (done 2026-12-11, uncommitted)
 
-- A table/array program V0.5 could not write at all.
-- Calendar-style `FITR` work (after M6.2), dullboy, and the
-  full existing batteries still green.
+Both forms of IF, chains everywhere, and CVIT's calendar as the
+acceptance probe. The mechanism is small on purpose:
+execute_buffer became a chain loop in front of the old
+one-statement dispatcher. A statement ends at NUL or `;` and
+nowhere else (no CVIT implicit separation -- M6.4's loud
+garbage stays loud); check_eos is check_eol grown a semicolon
+and leaves stmt_next at the remainder, which is shifted to
+buffer[0] and dispatched fresh, so no handler signature
+changed. One flow byte says "a statement moved current_line"
+(GO, taken three-way IF, RETURN): the chain remainder is
+unreachable, a FOR body abandons its loop, and the program
+loop above follows current_line. QUIT and every error ride
+program_abort as always. A running depth counts live program
+loops (run + DO), which is how GO/IF know a jump is theirs to
+make versus a run to start from the prompt. DO, ASK and
+LIBRARY LOAD destroy the buffer, so each parks its remainder
+first (DO per depth, 8 x 256 at 0x0500; LOAD one slot, it runs
+no code; ASK's already lives in ask_line).
+
+Decisions, CVIT precedent unless flagged:
+
+- Empty statements are free: leading `;;`, trailing `;`,
+  spaces between. FOR owns the rest of the line as a full
+  chain (a nested FOR eats the rest), nonzero IF likewise
+  (false skips all of it, still shape-unchecked), COMMENT
+  owns it whole -- `COMMENT X;ERASE` erases nothing, tested
+  in that exact shape -- and `;` in strings is literal.
+- FOR is PRE-TEST now, CVIT/DEC, retiring the M6.4 residual:
+  FOR I=1,0 runs zero times and leaves I at its start (the
+  calendar's November 2026, 1st a Sunday, W=0, is exactly
+  this). Positive step exits past the limit, negative below;
+  normal exit leaves the first value past. Step 0 counts
+  positive, so an in-range FOR I=1,0,3 loops until the body
+  moves I -- CVIT loops forever there too; the battery tests
+  the body-moves-it case, never the hang. No body is still ?.
+  GO / taken IF / RETURN / QUIT / error in a body abandon the
+  loop immediately, nested loops included.
+- Three-way IF coexists with Ruddy's nonzero form.
+  Discrimination, deliberate: after the expression a digit
+  can only be a target; a comma followed past spaces by a
+  LETTER is the legacy body; a comma followed by a digit, a
+  comma, `;` or end of line is a blank first target, which is
+  DEC's own spelling. So `IF (X) ,,1.30` works, `IF (1),1.10`
+  (M6.4's ?) is blank-negative three-way, and `IF (1),` is
+  all-blank fall-through -- flagged: that last one was ? in
+  M6.4 and is a quiet no-op now, because it IS a legal target
+  list. Parentheses are not required beyond the expression
+  parser: `IF X,TYPE X` and `IF X 1.20,,1.40` both work.
+  Up to three targets, fewer fine, blanks anywhere, trailing
+  comma, group targets (first line of the group), 0 and 0.00
+  blank (a new ln_bad 2: key zero and nothing else wrong, so
+  0.123 is still bad), missing line falls to the next quietly
+  like GO. Every target and the end of statement are validated
+  before the jump, selected or not: `IF (1) 999.10,1.10,1.10`,
+  a fourth target, and trailing garbage are ?. A selected
+  blank falls through to the `;` remainder. `IF (X)`, `IF (X);`
+  and `IF (X) TYPE 5` are ?.
+- Flow: GO / taken three-way / RETURN / QUIT remainders are
+  unreachable (shape validated, remainder unparsed). An error
+  mid-chain aborts; earlier effects stand. DO is synchronous
+  and the chain continues after it; QUIT or an error inside
+  stops everything. Direct GO line and a taken direct
+  three-way IF RUN the program (M6.4 residual retired, CVIT
+  manners); GO to a missing line falls to the next, `G 99.99`
+  exits quietly, DO of a missing line or group is a no-op.
+  Flagged changes riding along: a stored bare GO is now a
+  jump to the start (current_line = 0), where before it
+  nested a whole run_program that reset the call and FOR
+  depths under its caller; inside a DO group a bare GO will
+  therefore usually end the DO at the group check. A direct
+  GO inside a direct FOR body shares the frame stacks and
+  their caps with the program it runs.
+- DO line is EXACTLY that line. It had no boundary at all --
+  that line and everything after -- and no check had ever
+  noticed, because the factorial test put a RETURN right
+  after its target. Now CVIT's one-sided HI: nothing past the
+  named key runs, a missing line is a no-op, a jump past the
+  key ends the DO, a jump earlier runs back up to it (tested:
+  a DO line that loops through its predecessor). DO group
+  keeps its boundary; IF inside a group jumps within it,
+  which is the calendar's month-name spine.
+- WRITE / ERASE / LIBRARY SAVE / LOAD are proper chain
+  statements that return to the loop, NOT CVIT's silent eat of
+  the rest of the line. WRITE and SAVE park current_line and
+  give it back -- the M6.4 residual, fixed cheaply without a
+  ruling, flagged here as a deviation taken. Unmounted
+  LIBRARY ? aborts chain and program (it printed ? and carried
+  on); a bad tape line or a full store during LOAD aborts too,
+  count still printed.
+- TYPE suppresses its statement-final CRLF when `;` follows
+  and is byte-for-byte itself at end of line; a bare % format
+  in a chain prints no blank line, % retained. Strings joined
+  !/#/$ as adjacent items (the calendar's `T " "Y!` and
+  `T " "D", "Y!`); `TYPE 1 2` is still ?. A comma after a
+  string keeps its old separator space. ASK chains; its answer
+  stays one expression, whole line (`7;8` is ?). RETURN and
+  QUIT take end-of-statement only, M6.4 validation standing.
+
+The calendar: CVIT's fd/calendar.fo, 90 lines, in
+tapes/calendar.foc with ONE mechanical adaptation -- CVIT
+reads a one-digit step as tens (4.1 is 4.10), Ruddy's ruled
+parse reads it plain (4.1 is step 1), so 55 one-digit-step
+targets on 29 lines gained their zero; max statement 56 of 62
+characters. Nothing else touched, biscvit not edited. Loaded
+by LIBRARY tape in the battery (90 LINES LOADED; the first
+probe said 91, because a splice-comment header line began
+with a digit and stored a garbage 4.01 -- header reworded,
+lesson in the tape). Arithmetic all correct, in the battery:
+November 2026 has 30 days, zero blank cells, week breaks
+after Saturdays 7/14/21/28; October 2026 has 31, four blank
+cells, break after the 3rd; 2026-11-26 is THURSDAY, day
+number 46350; 2026-10-12 to 2026-11-26 is 45 days and -45
+reversed; month 13 is refused back to the menu; the whole
+year prints twelve months in order (FOR M=1,12;D 10); 0 says
+BYE through G 99.99.
+
+Layout deltas, precise and deliberately not papered over --
+no TYPE default was changed for the probe:
+
+- SET prints a CRLF (ok_msg, since V0.4). The calendar sets
+  variables constantly, so the transcript carries dozens of
+  blank lines and every calendar cell lands on its own line
+  (5.30 is `T J;S X=W+J;...`, and the SET ends the cell's
+  line). This, not TYPE, is what unmakes the grid. Whether
+  SET should be silent like CVIT's is a ruling worth having
+  before the 9900 port; it would move many battery bytes.
+- Four decimals everywhere: NOVEMBER 2026.0000, cells
+  1.0000, and day number 46350 prints `4.00006350.0000`
+  (H then R, no separator, as written). % format could fix a
+  Ruddy-native calendar; this tape is CVIT's text verbatim.
+- End-of-line TYPE still ends its line: 5.20's pad space,
+  6.50's R, 7.12 DECEMBER, 8.07 SATURDAY, the blank cells
+  (`   ` and CRLF, four of them in October, which is how the
+  battery counts them), and 14.80's minus sign on its own
+  line before 45.0000. The `;` suppression does its half:
+  two-digit cells keep their leading space, prompts and
+  month names sit where they should.
+
+Residuals, named: command-word abbreviations still swallow
+misspellings (SETX, any C-word); a false legacy IF body is
+unread until the day it runs; SET/ERASE CRLFs above; E format
+and the %0 / banner / M6.2-defaults rulings below, untouched.
+Flow residuals from M6.4 are all taken: direct GO, GO/DO
+missing, WRITE/SAVE current_line, FOR always-once, DO line.
+
+Battery 336 -> 404 PASS / 0 FAIL on quack. Checks changed,
+only the interim ones: SET A=1;TYPE A and the second-`;` FOR
+body (were ?), three-way IF exists / IF (1), shapes, TYPE
+1;TYPE 2 left the loud sweep (41 -> 40 cases), and the stored
+syntax-abort line became SET A=1 XYZ. Nothing else broke --
+pre-test FOR and exact DO line broke no check that pinned the
+old bugs, because none did: the factorial's RETURN had been
+covering for DO all along. One bug caught by the battery
+during the work: a comment edit ate FOR's no-body `jmp
+for_hdr_error`, and M6.4's check said so immediately. ROM
+65,536 bytes, rebuild byte-identical, zero 0F 8x in the
+listing's emitted bytes, cpu 8086 standing guard, code ends
+near 0x2AF6 with some 54 KB of padding still free.
+
+### M6.6 -- acceptance, and what is left to rule
+
+- A table/array program V0.5 could not write at all, dullboy,
+  and the full existing batteries still green. (Calendar-style
+  FITR work is done: the calendar itself, M6.5.)
 - Docs brought current (`docs/focal.md` still describes V0.5
   limits), and the banner version bump is Randall's decision,
   not a side effect of a milestone.
-- If wanted, full semicolons + DEC three-way IF, estimated
-  from M6.4's insides: three-way is the small half (the shape
-  is already distinguished at the comma; parse up to three
-  line numbers CVIT-style and set current_line, plus a ruling
-  on missing targets and direct mode). Full semicolons are
-  the real work: every handler assumes the whole buffer, and
-  M6.4's check_eol sites are exactly the seams -- each becomes
-  "end of statement: 0 or ;", execute_buffer gains a loop that
-  re-dispatches the remainder, and FOR/IF/COMMENT/string/ASK
-  (readline eats the buffer; ask_line is the precedent) each
-  need their boundary argued. A milestone of its own, roughly
-  M6.4-sized, mostly boundary tests. E format still wants the
-  manual page and the DEC-vs-CVIT pick; banner still Randall's.
+- E format still wants the manual page and the DEC-vs-CVIT
+  pick. SET's CRLF wants a ruling (M6.5 above) -- it is the
+  one manner that makes CVIT programs look wrong while being
+  right.
 
 ## Open questions for Randall
 
 1. Ratify `%0` as the restore-legacy spelling, and pick E
    format: DEC `%` alone, CVIT automatic, or neither?
-2. Audit rulings: IF form (both, or DEC three-way only),
-   full semicolons as their own milestone or not, TYPE $
-   and brackets in or out?
+2. ~~Audit rulings: IF form, full semicolons, TYPE $ and
+   brackets~~ -- settled by building them: $ and brackets
+   M6.4, both IF forms and full semicolons M6.5. New, from
+   M6.5: should SET be silent like CVIT's (its CRLF unmakes
+   the calendar grid), is `IF (1),` as all-blank fall-through
+   acceptable, and WRITE/SAVE preserving current_line was
+   taken without a ruling -- ratify?
 3. Banner version when this lands (V0.6? V1.0?).
 4. Ratify or overturn M6.2's flagged defaults: exponent
    past int16 is `?OVF` (CVIT clamps), negative exponent

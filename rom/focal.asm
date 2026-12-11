@@ -26,6 +26,8 @@ main:
         mov byte [es:program_abort],0
         mov byte [es:call_depth],0
         mov byte [es:for_depth],0
+        mov byte [es:running],0
+        mov byte [es:flow],0
         mov si,prompt
         call puts
         call readline
@@ -95,8 +97,8 @@ read_done:
         pop bx
         cmp byte [es:fp_err],0
         jne set_fp_error
-        call check_eol          ; M6.4: SET A=1;TYPE A is ?,
-        jnc set_store           ; and A is NOT stored first
+        call check_eos          ; M6.5: ; ends the statement; M6.4's
+        jnc set_store           ; atomicity stands: garbage stores nothing
         jmp set_error
  set_store:
         mov ax,[es:fp_a]
@@ -127,13 +129,15 @@ set_error:
 ; !/#/$ and after !/#/$, where a space would be noise; !/#/$
 ; need no comma before or after them, repeated and trailing
 ; commas are eaten (CVIT manners), and anything else unread
-; -- TYPE 1 2, TYPE 1;TYPE 2, a stray ) -- is ? after what
+; -- TYPE 1 2, a stray ) -- is ? after what
 ; already printed, aborting a running program. A format spec
 ; prints nothing itself, so its comma prints no space either,
 ; and a bare format line (TYPE %6.02) prints no blank line;
 ; the comma after a format is optional (DEC samples show both
 ; TYPE %6.01,A and T %1.0 FSGN(2.78)). An unterminated string
-; is ? too, after the text it managed to print.
+; is ? too, after the text it managed to print. M6.5: ';' ends
+; the statement with NO final CRLF (type_semi), and strings
+; joined !/#/$ as adjacent items, no comma owed either side.
  do_type:
         mov si,buffer
         call skip_cmdword
@@ -144,6 +148,8 @@ set_error:
         jne tn_1
         jmp type_end
  tn_1:
+        cmp byte [es:si],';'
+        je type_semi
         cmp byte [es:si],'"'
         jne tn_2
         jmp type_string
@@ -188,8 +194,12 @@ set_error:
         call skip_spaces
         cmp byte [es:si],0
         je type_end
+        cmp byte [es:si],';'
+        je type_semi
         cmp byte [es:si],','
         je tj_comma
+        cmp byte [es:si],'"'
+        je tj_next              ; M6.5: a string needs no comma
         cmp byte [es:si],'!'
         je tj_next
         cmp byte [es:si],'#'
@@ -197,7 +207,7 @@ set_error:
         cmp byte [es:si],'$'
         je tj_next
         cmp byte [es:type_bang],0
-        jne tj_next             ; after !/#/$ no comma is owed
+        jne tj_next             ; after !/#/string no comma is owed
         jmp do_error            ; unread text is ?, not dropped
  tj_next:
         jmp type_next
@@ -208,8 +218,12 @@ set_error:
         je tj_comma             ; repeats eaten, CVIT manners
         cmp byte [es:si],0
         je type_end             ; trailing comma likewise
-        cmp byte [es:type_bang],0
-        jne tj_next
+        cmp byte [es:si],';'
+        je type_semi
+        cmp byte [es:type_bang],1
+        je tj_next              ; !/$/#: no separator space; a
+        cmp byte [es:type_bang],2
+        je tj_next              ; string (3) keeps its old space
         cmp byte [es:si],'!'
         je tj_next
         cmp byte [es:si],'#'
@@ -219,6 +233,10 @@ set_error:
         mov al,' '
         call putc
         jmp type_next
+ type_semi:                     ; M6.5: ; follows, so NO final
+        inc si                  ; CRLF -- T " ";I ... and the
+        mov [es:stmt_next],si   ; calendar's cells stay on the
+        ret                     ; line. End of line is unchanged.
  type_end:
         cmp byte [es:type_bang],1
         je te_ret               ; last item ! or $: already ended
@@ -259,7 +277,8 @@ set_error:
         jmp ts_loop
  ts_done:
         inc si
-        mov byte [es:type_bang],0
+        mov byte [es:type_bang],3       ; M6.5: string: next item
+                                        ; may stand right against it
         jmp type_join
 
 ; type_dump: TYPE $ (M6.4; DEC's symbol dump, absent in CVIT
@@ -705,7 +724,41 @@ ce_ok:
         clc
         ret
 
-; parse_line_arg: a required line-number argument, whole line.
+; M6.5: check_eos is check_eol grown a semicolon. A statement
+; ends at NUL or ';' and nowhere else -- no CVIT-style implicit
+; separation, so M6.4's loud garbage stays loud (SET A=1 TYPE A
+; is still ?). CF=0 at a clean end; a ';' leaves stmt_next
+; pointing at the remainder for execute_buffer's chain loop.
+; Preserves AX, like check_eol. check_eol itself survives for
+; the one place a semicolon must NOT end anything: an ASK
+; answer is one expression, whole line.
+check_eos:
+        call skip_spaces
+        cmp byte [es:si],0
+        je ce_ok
+        cmp byte [es:si],';'
+        jne ces_bad
+        inc si
+        mov [es:stmt_next],si
+        clc
+        ret
+ces_bad:
+        stc
+        ret
+
+; copy_z: NUL-terminated string at [es:si] to [es:di], NUL
+; included. Forward copy, so shifting a remainder down to
+; buffer[0] (destination at or below source) is safe.
+copy_z:
+        mov al,[es:si]
+        mov [es:di],al
+        inc si
+        inc di
+        test al,al
+        jnz copy_z
+        ret
+
+; parse_line_arg: a required line-number argument, whole statement.
 ; CF=1 if no digit, a bad number (ln_bad), or trailing text.
 ; AX = key on success, as parse_line_number left it.
 parse_line_arg:
@@ -718,7 +771,7 @@ parse_line_arg:
         call parse_line_number
         cmp byte [es:ln_bad],0
         jne pla_bad
-        jmp check_eol           ; preserves AX
+        jmp check_eos           ; preserves AX; ; may follow
 pla_bad:
         stc
         ret
@@ -2236,16 +2289,25 @@ pln_done:
         mov ax,[es:ln_key]
         test ax,ax
         jnz pln_ret
-        mov byte [es:ln_bad],1  ; key zero is the empty record
+        cmp byte [es:ln_bad],0
+        jne pln_ret
+        mov byte [es:ln_bad],2  ; key zero is the empty record;
+                                ; 2, not 1: M6.5's three-way IF
+                                ; alone may take 0 as blank
  pln_ret:
         ret
 
-; Execute all stored lines in increasing line-number order.
-run_program:
-        mov byte [es:program_abort],0
-        mov byte [es:call_depth],0
-        mov byte [es:for_depth],0
-        mov word [es:current_line],0
+; Execute stored lines in increasing line-number order from
+; just past current_line (M6.5: run_core, so a direct GO line
+; or a taken direct three-way IF can start here too, not only
+; bare GO). running counts live program loops -- this one and
+; DO's -- and is how GO/IF know a jump is theirs to make by
+; setting current_line, versus starting a run from the prompt.
+; Depths are NOT reset: a direct GO inside a direct FOR body
+; shares the frame stacks (and their caps) with the program,
+; and main clears everything at the prompt regardless.
+run_core:
+        inc byte [es:running]
 run_next:
         cmp byte [es:program_abort],0
         jne run_done
@@ -2271,6 +2333,8 @@ run_exec:
         call execute_buffer
         jmp run_next
 run_done:
+        dec byte [es:running]
+        mov byte [es:flow],0
         ret
 
 find_next:
@@ -2298,7 +2362,54 @@ find_skip:
 ; skips the whole command word before reading its arguments, so
 ; any prefix of the full spelling works. The first letters of
 ; the command set are all distinct.
+; M6.5, full semicolons: execute_buffer is a chain loop over
+; the old one-statement dispatcher (execute_one). The contract:
+; a statement ends at NUL or ';' only; check_eos (or TYPE/ASK
+; themselves) leaves stmt_next at the remainder, which is
+; shifted down to buffer[0] and dispatched fresh, so no handler
+; signature changed -- every handler still reads its statement
+; from buffer[0] and owns it. Empty statements are free, CVIT
+; manners: leading ;;, trailing ;, spaces anywhere between.
+; FOR and nonzero IF own the rest of the line as their body
+; (a full chain), COMMENT owns it whole, semicolons inside
+; strings are literal. flow=1 means a statement moved
+; current_line (GO, a taken three-way IF, RETURN): the chain
+; remainder is unreachable and a FOR body abandons its loop;
+; the program loop above (run or DO) follows current_line.
+; QUIT and every error ride program_abort as always: the chain
+; stops, earlier statements' effects stand. DO, ASK and
+; LIBRARY LOAD destroy buffer, so each parks its remainder
+; first and restores it to buffer[0] with stmt_next aimed at it.
 execute_buffer:
+        mov byte [es:flow],0
+ chain_loop:
+        mov word [es:stmt_next],0
+        mov si,buffer
+ ch_strip:
+        call skip_spaces
+        cmp byte [es:si],';'
+        jne ch_have
+        inc si                  ; empty statement: free
+        jmp ch_strip
+ ch_have:
+        cmp byte [es:si],0
+        je ch_done
+        mov di,buffer
+        call copy_z             ; statement to buffer[0]
+        call execute_one
+        cmp byte [es:program_abort],0
+        jne ch_done
+        cmp byte [es:flow],0
+        jne ch_done             ; jumped: remainder unreachable
+        mov si,[es:stmt_next]
+        test si,si
+        jz ch_done
+        mov di,buffer
+        call copy_z
+        jmp chain_loop
+ ch_done:
+        ret
+execute_one:
         cmp byte [es:buffer],'S'
         jne execute_type
         call do_set
@@ -2363,7 +2474,7 @@ execute_comment:
         jne execute_error
         ret                     ; COMMENT: rest of line ignored
                                 ; (CVIT h_comment skip_eol; here
-                                ; the line is the whole buffer, so
+                                ; the rest of the line is its, so
                                 ; returning IS skipping it -- direct,
                                 ; stored, DO group, FOR body alike)
 execute_error:
@@ -2405,7 +2516,10 @@ do_ask:
         call skip_cmdword
         call skip_spaces
         cmp byte [es:si],0
+        je ask_bare
+        cmp byte [es:si],';'
         jne ask_have
+ ask_bare:
         jmp do_error            ; M6.4: bare ASK asks nothing: ?
  ask_have:
         mov byte [es:ask_str],0
@@ -2413,6 +2527,10 @@ do_ask:
         call skip_spaces
         cmp byte [es:si],0
         je ask_done
+        cmp byte [es:si],';'
+        jne ask_nosemi
+        jmp ask_semi            ; M6.5: chain remainder below
+ ask_nosemi:
         cmp byte [es:si],','
         jne ask_item
         inc si
@@ -2470,6 +2588,12 @@ do_ask:
         mov [es:bx+2],ax
         mov si,[es:ask_ptr]
         jmp ask_loop
+ ask_semi:
+        inc si                  ; remainder is in ask_line;
+        mov di,buffer           ; the chain loop reads buffer
+        call copy_z
+        mov word [es:stmt_next],buffer
+        ret
  ask_done:
         ret
 ask_fp_error:
@@ -2484,19 +2608,26 @@ ask_bad:
 do_goto:
         mov si,buffer
         call skip_cmdword
-        call skip_spaces
-        cmp byte [es:si],0
-        je dg_run
+        call check_eos
+        jnc dg_bare             ; GO, or GO; (remainder below)
         call parse_line_arg     ; M6.4: GO XYZ used to jump to
         jnc dg_jump             ; line -1 and say nothing
         jmp do_error
  dg_jump:
-        dec ax
-        mov [es:current_line],ax
-        ret
-dg_run:
-        call run_program
-        ret
+        dec ax                  ; find_next wants strictly
+        mov [es:current_line],ax        ; greater; a missing line
+        jmp dg_go               ; falls to the next, quietly
+ dg_bare:                       ; (the calendar's G 99.99 exit)
+        mov word [es:current_line],0
+ dg_go:
+        cmp byte [es:running],0
+        jne dg_flow             ; a program loop is live: it
+        call run_core           ; follows current_line. At the
+ dg_flow:                       ; prompt GO line RUNS the program
+        mov byte [es:flow],1    ; now (M6.4 residual, CVIT
+        ret                     ; manners); a ; remainder after
+                                ; GO is unreachable either way,
+                                ; its shape already validated
 
 ; DO line executes that line and returns; DO group executes the
 ; whole group and returns at the group boundary (or when the
@@ -2520,6 +2651,24 @@ tr_p1:
         shl bx,1
         mov ax,[es:current_line]
         mov [es:call_stack+bx],ax
+        mov ax,[es:ln_key]
+        mov [es:call_hi+bx],ax  ; M6.5: DO line is EXACTLY that
+                                ; line (below); it used to run
+                                ; that line and everything after
+        mov bl,[es:call_depth]  ; park the ; remainder: the
+        mov bh,bl               ; subroutine owns buffer, and a
+        xor bl,bl               ; nested DO parks its own depth's
+        mov di,bx
+        add di,do_slots
+        mov si,[es:stmt_next]
+        test si,si
+        jnz dd_park
+        mov byte [es:di],0
+        jmp dd_parked
+ dd_park:
+        call copy_z
+ dd_parked:
+        mov word [es:stmt_next],0
         mov bl,[es:call_depth]
         xor bh,bh
         cmp byte [es:ln_hasdot],0
@@ -2540,6 +2689,8 @@ dd_run:
         mov al,[es:call_depth]
         xor ah,ah
         push ax
+        inc byte [es:running]   ; M6.5: GO/IF inside jump by
+                                ; current_line, never nest a run
 dd_loop:
         cmp byte [es:program_abort],0
         jne dd_done
@@ -2553,7 +2704,7 @@ dd_loop:
         dec bl
         xor bh,bh
         cmp byte [es:call_kind+bx],0
-        je dd_exec
+        je dd_line
         mov ax,[es:best_line]
         xor dx,dx
         mov bx,100
@@ -2564,7 +2715,18 @@ dd_loop:
         mov cl,[es:call_grp+bx]
         xor ch,ch
         cmp ax,cx
-        jne dd_implicit
+        jne dd_implicit         ; group boundary -- a GO or IF
+        jmp dd_exec             ; out of the group ends the DO,
+                                ; one inside it just jumps
+dd_line:                        ; M6.5 exact line, CVIT's one-
+        mov bl,[es:call_depth]  ; sided HI: nothing past the
+        dec bl                  ; named key runs, so a missing
+        xor bh,bh               ; line is a no-op and a jump
+        shl bx,1                ; past it ends the DO; a jump
+        mov ax,[es:best_line]   ; EARLIER runs back up to it
+        cmp ax,[es:call_hi+bx]  ; (the user's loop to make)
+        jbe dd_exec
+        jmp dd_implicit
 dd_exec:
         mov ax,[es:best_line]
         mov [es:current_line],ax
@@ -2587,6 +2749,23 @@ dd_go:
 dd_implicit:
         call return_core        ; buffer holds the last line run,
 dd_done:
+        dec byte [es:running]
+        mov byte [es:flow],0    ; DO is an ordinary statement:
+        mov ax,[bp-2]           ; the chain continues after it
+        dec ax                  ; (QUIT/abort inside still stop
+        mov bh,al               ; everything, via program_abort)
+        xor bl,bl
+        mov si,bx
+        add si,do_slots
+        cmp byte [es:si],0
+        je dd_norem
+        mov di,buffer
+        call copy_z
+        mov word [es:stmt_next],buffer
+        jmp dd_out
+ dd_norem:
+        mov word [es:stmt_next],0
+ dd_out:
         pop ax
         pop bp
         ret
@@ -2603,7 +2782,7 @@ do_error:
 do_return:
         mov si,buffer
         call skip_cmdword
-        call check_eol
+        call check_eos          ; M6.5: ; remainder unreachable
         jnc dr_ok
         jmp do_error
  dr_ok:                         ; not a RETURN: only the typed
@@ -2616,48 +2795,141 @@ return_core:                    ; statement validates its line
         shl bx,1
         mov ax,[es:call_stack+bx]
         mov [es:current_line],ax
+        mov byte [es:flow],1    ; M6.5: chain and FOR stop here
         ret
 
 do_quit:
         mov si,buffer
         call skip_cmdword
-        call check_eol
+        call check_eos
         jnc dq_ok
         jmp do_error            ; QUIT XYZ: ?, which aborts anyway
  dq_ok:
         mov byte [es:program_abort],1
         ret
 
+; IF, both forms (M6.5). Ruddy's own nonzero form, IF expr,
+; statement, stays: the body is the rest of the line, a full
+; ; chain, run when the value is nonzero and skipped whole
+; when zero. DEC's three-way, IF (expr) neg,zero,pos, joins it
+; -- CVIT's form, and the calendar's spine. Discrimination,
+; deliberate: after the expression a digit can only be a
+; target; a comma followed (past spaces) by a LETTER is the
+; legacy body, and a comma followed by a digit, a comma, ';'
+; or end of line is a blank first target, which is exactly
+; DEC's spelling -- so IF (X) ,,1.30 and IF (1),1.10 (M6.4's ?)
+; are three-way now, and IF (1), is all-blank, a fall-through.
+; Parentheses are not required beyond what the expression
+; parser wants: IF X,TYPE X and IF X 1.10,,1.30 both work.
+; Targets: up to three, fewer is fine, blanks anywhere, a
+; trailing comma, group targets (first line of the group), 0
+; and 0.00 blank (ln_bad 2), a missing line falls to the next
+; quietly like GO. Every target and the end of statement are
+; validated BEFORE the jump, selected or not -- M6.4 honesty:
+; IF (1) 999.10,1.10 is ? even though 1.10 was the pick. A
+; selected blank falls through to the ; remainder; a taken
+; jump makes the remainder unreachable, runs the program when
+; typed direct, and inside a DO group jumps within it (out of
+; the group ends the DO, as GO does). IF with neither comma
+; nor target -- IF (X), IF (X);, IF (X) TYPE 5 -- is ?.
 do_if:
         mov si,buffer
         call skip_cmdword
         call parse_expr
         cmp byte [es:fp_err],0
-        jne if_fp_error
+        je if_signed
+        jmp if_fp_error
+ if_signed:
+        call fp_sign            ; FOCAL-69 classification
+        mov [es:if_sign],al
+        call skip_spaces
+        mov al,[es:si]
+        cmp al,'0'
+        jb if_notdigit
+        cmp al,'9'
+        ja if_notdigit
+        jmp if_three
+ if_notdigit:
+        cmp al,','
+        je if_comma
+        jmp do_error
+ if_comma:
+        mov bx,si               ; peek past the comma
+        inc bx
+ if_peek:
+        cmp byte [es:bx],' '
+        jne if_peeked
+        inc bx
+        jmp if_peek
+ if_peeked:
+        mov al,[es:bx]
+        cmp al,'A'
+        jb if_blank1
+        cmp al,'Z'
+        ja if_blank1
+        inc si                  ; legacy: comma, then a command
+        call skip_spaces
+        cmp byte [es:if_sign],0
+        je do_if_done           ; false: rest of line unread
+        mov di,buffer
+        call copy_z
+        call execute_buffer     ; the body is a full chain
+        ret
+ if_blank1:
+        jmp if_three
+ if_three:
+        mov word [es:if_tgt],0
+        mov word [es:if_tgt+2],0
+        mov word [es:if_tgt+4],0
+        mov byte [es:if_idx],0
+ if_tloop:
+        call skip_spaces
+        mov al,[es:si]
+        cmp al,'0'
+        jb if_tsep
+        cmp al,'9'
+        ja if_tsep
+        call parse_line_number
+        cmp byte [es:ln_bad],0
+        je if_tstore
+        cmp byte [es:ln_bad],2
+        je if_tsep              ; 0 / 0.00: blank, stays 0
+        jmp do_error            ; bad target, selected or not
+ if_tstore:
+        mov bl,[es:if_idx]
+        xor bh,bh
+        shl bx,1
+        mov ax,[es:ln_key]
+        mov [es:if_tgt+bx],ax
+ if_tsep:
         call skip_spaces
         cmp byte [es:si],','
-        je if_shape
-        jmp do_error            ; M6.4: the comma is the shape.
- if_shape:                      ; DEC three-way IF (X) 1.1,1.2,1.3
-        inc si                  ; has no comma there, so it is ?
-        call skip_spaces       ; now instead of a silent no-op;
-        cmp byte [es:si],0      ; building it is a later ruling.
-        jne if_have             ; IF (1),1.10 reaches the
-        jmp do_error            ; dispatcher as a digit: ? too.
- if_have:
-        mov al,[es:fp_a]
-        or al,[es:fp_a+1]
-        or al,[es:fp_a+2]
-        je do_if_done           ; false body unread: see docs
-        mov di,buffer
-if_copy:
-        mov al,[es:si]
-        mov [es:di],al
+        jne if_tend
         inc si
-        inc di
-        cmp al,0
-        jne if_copy
-        call execute_buffer
+        cmp byte [es:if_idx],2
+        jae if_tend             ; trailing comma: EOS or ?
+        inc byte [es:if_idx]
+        jmp if_tloop
+ if_tend:
+        call check_eos          ; a fourth target lands here
+        jnc if_tsel             ; and is ?, never dropped
+        jmp do_error
+ if_tsel:
+        mov bl,[es:if_sign]
+        inc bl                  ; -1,0,+1 -> 0,1,2
+        xor bh,bh
+        shl bx,1
+        mov ax,[es:if_tgt+bx]
+        test ax,ax
+        jz do_if_done           ; blank: fall through to the ;
+        dec ax
+        mov [es:current_line],ax
+        cmp byte [es:running],0
+        jne if_flow
+        call run_core           ; direct: a taken IF runs it
+ if_flow:
+        mov byte [es:flow],1
+        ret
 if_fp_error:
         call fp_report_error
         ret
@@ -2804,9 +3076,9 @@ for_args_done:
         call skip_spaces       ; CVIT/DEC spelling; the plain
  fa_body:                       ; space form works as always. A
         cmp byte [es:si],0      ; further ; in the body is the
-        jne tr_e6               ; body statement's own ? (full
-        jmp for_hdr_error       ; semicolons are a later ruling)
-tr_e6:
+        jne tr_e6               ; body chain's own (M6.5): FOR owns
+        jmp for_hdr_error       ; the rest of the line whole; no
+tr_e6:                       ; body at all is still ?
         call for_body_top
 for_copy:
         mov al,[es:si]
@@ -2815,22 +3087,49 @@ for_copy:
         inc di
         cmp al,0
         jne for_copy
-for_loop:
+for_loop:                       ; M6.5 PRE-TEST, CVIT/DEC: the
+        call for_top            ; range is checked before the
+        mov ax,[es:di+2]        ; body, so FOR I=1,W with W=0
+        mov [es:fp_a],ax        ; runs zero times and leaves I
+        mov ax,[es:di+4]        ; at its start (the calendar's
+        mov [es:fp_a+2],ax      ; November 2026, 1st a Sunday).
+        call fp_sign            ; Ruddy always ran once before;
+        push ax                 ; that M6.4 residual is retired.
+        call for_top            ; Positive step exits past the
+        mov bx,[es:di]          ; limit, negative below it;
+        mov ax,[es:bx]          ; step 0 counts positive, so an
+        mov [es:fp_a],ax        ; in-range FOR I=1,0,3 loops
+        mov ax,[es:bx+2]        ; until the body moves I -- CVIT
+        mov [es:fp_a+2],ax      ; loops forever there too, and
+        mov ax,[es:di+6]        ; the battery tests the body-
+        mov [es:fp_b],ax        ; moves-it case, never the hang.
+        mov ax,[es:di+8]
+        mov [es:fp_b+2],ax
+        call fp_cmp
+        pop bx
+        cmp bx,0
+        jl for_neg
+        cmp ax,0
+        jle for_body
+        jmp for_done
+ for_neg:
+        cmp ax,0
+        jge for_body
+        jmp for_done
+ for_body:
         call for_body_top
         mov si,di
         mov di,buffer
-for_load:
-        mov al,[es:si]
-        mov [es:di],al
-        inc si
-        inc di
-        cmp al,0
-        jne for_load
-        call execute_buffer
+        call copy_z
+        call execute_buffer     ; the body is a full ; chain;
         cmp byte [es:program_abort],0
-        je tr_e7
+        je for_noabort          ; a nested FOR eats the rest
         jmp for_done
-tr_e7:
+ for_noabort:
+        cmp byte [es:flow],0
+        je for_step             ; GO, a taken IF, RETURN in the
+        jmp for_done            ; body abandon the loop at once
+ for_step:
         call for_top
         mov bx,[es:di]
         mov ax,[es:bx]
@@ -2843,47 +3142,16 @@ tr_e7:
         mov [es:fp_b+2],ax
         call fp_add
         cmp byte [es:fp_err],0
-        je tr_p2            ; 8086 trampoline: jne for_loop_fp_error is out of short range
+        je for_stored
         jmp for_loop_fp_error
-tr_p2:
+ for_stored:
         call for_top
         mov bx,[es:di]
         mov ax,[es:fp_a]
         mov [es:bx],ax
         mov ax,[es:fp_a+2]
         mov [es:bx+2],ax
-        mov ax,[es:di+2]
-        mov [es:fp_a],ax
-        mov ax,[es:di+4]
-        mov [es:fp_a+2],ax
-        call fp_sign
-        cmp ax,0
-        je for_done
-        push ax
-        call for_top
-        mov bx,[es:di]
-        mov ax,[es:bx]
-        mov [es:fp_a],ax
-        mov ax,[es:bx+2]
-        mov [es:fp_a+2],ax
-        mov ax,[es:di+6]
-        mov [es:fp_b],ax
-        mov ax,[es:di+8]
-        mov [es:fp_b+2],ax
-        call fp_cmp
-        pop bx
-        cmp bx,0
-        jg for_positive
-        cmp ax,0
-        jl tr_e8
         jmp for_loop
-tr_e8:
-        jmp for_done
-for_positive:
-        cmp ax,0
-        jg tr_e9
-        jmp for_loop
-tr_e9:
 for_done:
         dec byte [es:for_depth]
         ret
@@ -2904,9 +3172,8 @@ wp_skipword:
         inc si
         jmp wp_skipword
 wp_word_done:
-        call skip_spaces
-        cmp byte [es:si],0
-        je wp_all
+        call check_eos
+        jnc wp_all              ; bare, or WRITE;chain
         call parse_line_arg     ; M6.4: whole line or ?
         jnc wp_have
         jmp do_error
@@ -2925,7 +3192,9 @@ wp_group:
 wp_all:
         mov byte [es:w_mode],0
 wp_begin:
-        mov word [es:current_line],0
+        mov ax,[es:current_line]
+        mov [es:w_saved],ax     ; M6.5: find_next walks
+        mov word [es:current_line],0    ; current_line; give it back
 wp_next:
         call find_next
         cmp word [es:best_addr],0
@@ -2961,6 +3230,8 @@ wp_print:
         mov [es:current_line],ax
         jmp wp_next
 wp_done:
+        mov ax,[es:w_saved]
+        mov [es:current_line],ax
         ret
 wp_print_line:
         mov ax,[es:best_line]
@@ -3036,9 +3307,8 @@ ep_skipword:
         inc si
         jmp ep_skipword
 ep_word_done:
-        call skip_spaces
-        cmp byte [es:si],0
-        je ep_all
+        call check_eos
+        jnc ep_all
         call parse_line_arg     ; M6.4: whole line or ?
         jnc ep_have
         jmp do_error
@@ -3118,9 +3388,8 @@ dl_load:
 
 library_save:
         call skip_cmdword       ; step past SAVE (or just S)
-        call skip_spaces
-        cmp byte [es:si],0
-        je ls_all
+        call check_eos
+        jnc ls_all
         call parse_line_arg     ; M6.4: whole line or ?
         jnc ls_have
         jmp do_error
@@ -3142,11 +3411,11 @@ ls_begin:
         in al,0x18              ; PTP status: bit 1 = mounted
         test al,0x02
         jnz ls_mounted
-        mov si,err_msg
-        call puts
-        ret
+        jmp do_error            ; M6.5: unmounted ? aborts
 ls_mounted:
         mov word [es:ld_count],0
+        mov ax,[es:current_line]
+        mov [es:w_saved],ax
         mov word [es:current_line],0
 ls_next:
         call find_next
@@ -3187,6 +3456,8 @@ ls_done:
         call print_integer
         mov si,saved_msg
         call puts
+        mov ax,[es:w_saved]
+        mov [es:current_line],ax
         ret
 
 ls_emit_line:
@@ -3267,16 +3538,24 @@ ptp_wait:
 
 library_load:
         call skip_cmdword       ; step past LOAD (or just L)
-        call check_eol
+        call check_eos
         jnc ll_ok
         jmp do_error            ; M6.4: LIBRARY LOAD XYZ is ?
  ll_ok:
+        mov di,load_slot        ; M6.5: tape lines own buffer;
+        mov si,[es:stmt_next]   ; park the ; remainder first
+        test si,si              ; (one slot: LOAD runs no code)
+        jnz ll_park
+        mov byte [es:di],0
+        jmp ll_parked
+ ll_park:
+        call copy_z
+ ll_parked:
+        mov word [es:stmt_next],0
         in al,0x10              ; PTR status: bit 1 = mounted
         test al,0x02
         jnz ll_mounted
-        mov si,err_msg
-        call puts
-        ret
+        jmp do_error            ; M6.5: unmounted ? aborts
 ll_mounted:
         mov word [es:ld_count],0
         mov di,ld_seen          ; groups seen on this tape: none yet
@@ -3318,7 +3597,8 @@ ll_have_line:
         je ll_shape
         mov si,err_msg          ; M6.4: a bad line number on
         call puts               ; tape stops the LOAD loudly
-        jmp ll_done             ; (9999.10 used to index the
+        mov byte [es:program_abort],1   ; M6.5: and the chain/program
+        jmp ll_done             ; with it, count still printed             ; (9999.10 used to index the
  ll_shape:                      ; seen-bitmap into other RAM)
         mov ax,[es:ln_group]
         mov bx,ax
@@ -3335,7 +3615,10 @@ ll_have_line:
 ll_store:
         call store_line
         cmp byte [es:store_ok],0
-        je ll_done              ; store full: '?' already printed
+        jne ll_stored
+        mov byte [es:program_abort],1   ; store full/bad: '?' already
+        jmp ll_done             ; printed, M6.5 aborts with it
+ ll_stored:
         inc word [es:ld_count]
         jmp ll_line
 ll_done:
@@ -3343,6 +3626,13 @@ ll_done:
         call print_integer
         mov si,loaded_msg
         call puts
+        mov si,load_slot
+        cmp byte [es:si],0
+        je ll_norem
+        mov di,buffer
+        call copy_z
+        mov word [es:stmt_next],buffer
+ ll_norem:
         ret
 
 ; ptr_poll: next PTR byte in AL; carry set at end of tape.
@@ -4389,8 +4679,18 @@ pr_frac      equ 0x030B         ; printer scratch: fractional digits
 pr_sign      equ 0x030C         ; printer scratch: sign
 pr_intf      equ 0x030D         ; printer scratch: integer field width
 pr_need      equ 0x030E         ; printer scratch: integer digits needed
-type_bang    equ 0x030F         ; byte; TYPE: 1 last item !/$, 2 last item #
+type_bang    equ 0x030F         ; byte; TYPE: 1 !/$, 2 #, 3 string
+stmt_next    equ 0x0310         ; word; M6.5 chain remainder, 0 = none
+flow         equ 0x0312         ; byte; 1 = GO/IF/RETURN moved current_line
+running      equ 0x0313         ; byte; live program loops (run + DO)
+if_sign      equ 0x0314         ; byte; three-way IF: -1, 0 or +1
+if_idx       equ 0x0315         ; byte; three-way IF target being read
+if_tgt       equ 0x0316         ; 3 words; targets, 0 = blank
+call_hi      equ 0x0320         ; 8 words; DO line frames: exact key
+w_saved      equ 0x0330         ; word; WRITE/SAVE park current_line here
 ask_line     equ 0x0400         ; 256 bytes; ASK line copy (readline eats buffer)
+do_slots     equ 0x0500         ; 8 x 256; M6.5 DO chain remainders, per depth
+load_slot    equ 0x0D00         ; 256 bytes; LIBRARY LOAD chain remainder
 prog_records equ 256
 prog_recsize equ 68
 program      equ 0x4000
@@ -4470,8 +4770,17 @@ ld_seen      equ 0x2810
 %if ran_state+4 > fmt_total
 %error "ran_state overlaps format state"
 %endif
-%if ask_line+256 > 0x2200
-%error "ask_line overlaps floating-point scratch"
+%if ask_line+256 > do_slots
+%error "ask_line overlaps DO remainder slots"
+%endif
+%if do_slots+8*256 > load_slot
+%error "DO remainder slots overlap the LOAD slot"
+%endif
+%if load_slot+256 > 0x2200
+%error "LOAD remainder slot overlaps floating-point scratch"
+%endif
+%if call_hi+16 > w_saved
+%error "call_hi overlaps w_saved"
 %endif
 %if pw_exp+2 > line_temp
 %error "power scratch overlaps line/run scratch"

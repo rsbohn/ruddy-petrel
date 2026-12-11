@@ -5,6 +5,7 @@ rom/diag.rom
 rom/focal.rom
 tapes/*
 !tapes/.gitkeep
+!tapes/calendar.foc
 result
 result-*
 rom/forth.rom
