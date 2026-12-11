@@ -1,11 +1,9 @@
 bin/
 obj/
 build/
-rom/diag.rom
-rom/focal.rom
+rom/*.rom
 tapes/*
 !tapes/.gitkeep
 result
 result-*
-rom/forth.rom
 rom/forth_kernel.bin

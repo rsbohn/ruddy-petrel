@@ -65,11 +65,12 @@ while (true)
         switch (cmd)
         {
             case "HELP":
-                Console.WriteLine("ATTACH PTR|PTP file   DETACH PTR|PTP   REWIND PTR");
-                Console.WriteLine("SHOW PTR|PTP|TAPES     RESET   BOOT   CONTINUE   QUIT");
+                Console.WriteLine("ATTACH PTR|PTP|YU56 file   DETACH PTR|PTP|YU56");
+                Console.WriteLine("REWIND PTR|YU56       SHOW PTR|PTP|YU56|TAPES");
+                Console.WriteLine("RESET   BOOT   CONTINUE   QUIT");
                 break;
             case "QUIT":
-                machine.Ptp.Detach(); machine.Ptr.Detach();
+                machine.Ptp.Detach(); machine.Ptr.Detach(); machine.Yu56.Detach();
                 return 0;
             case "ATTACH" when dev == "PTR":
             {
@@ -94,9 +95,24 @@ while (true)
                 catch (Exception ex) { Console.WriteLine($"PTP: {ex.Message}"); }
                 break;
             }
+            case "ATTACH" when dev == "YU56":
+            {
+                if (machine.Yu56.Mounted) { Console.WriteLine("YU56: already attached; DETACH first"); break; }
+                if (!TryTapePath(arg, out string full, out string why)) { Console.WriteLine($"YU56: {why}"); break; }
+                try
+                {
+                    var stream = new FileStream(full, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+                    machine.Yu56.Attach(arg, stream, writable: true);
+                    Console.WriteLine($"YU56: attached {arg}");
+                }
+                catch (Exception ex) { Console.WriteLine($"YU56: {ex.Message}"); }
+                break;
+            }
             case "DETACH" when dev == "PTR": machine.Ptr.Detach(); Console.WriteLine("PTR: detached"); break;
             case "DETACH" when dev == "PTP": machine.Ptp.Detach(); Console.WriteLine("PTP: detached"); break;
+            case "DETACH" when dev == "YU56": machine.Yu56.Detach(); Console.WriteLine("YU56: detached"); break;
             case "REWIND" when dev == "PTR": machine.Ptr.Rewind(); Console.WriteLine("PTR: rewound"); break;
+            case "REWIND" when dev == "YU56": machine.Yu56.Rewind(); Console.WriteLine("YU56: rewound"); break;
             case "SHOW" when dev == "PTR":
                 Console.WriteLine(machine.Ptr.Mounted
                     ? $"PTR: {machine.Ptr.MountedName}, position {machine.Ptr.Position}, read only{(machine.Ptr.Eof ? ", EOF" : "")}{(machine.Ptr.Error ? ", ERROR" : "")}"
@@ -106,6 +122,11 @@ while (true)
                 Console.WriteLine(machine.Ptp.Mounted
                     ? $"PTP: {machine.Ptp.MountedName}, position {machine.Ptp.Position}{(machine.Ptp.Error ? ", ERROR" : "")}"
                     : "PTP: not attached");
+                break;
+            case "SHOW" when dev == "YU56":
+                Console.WriteLine(machine.Yu56.Mounted
+                    ? $"YU56: {machine.Yu56.MountedName}, block {machine.Yu56.BlockPosition}/{machine.Yu56.BlockCount}{(machine.Yu56.Bot ? ", BOT" : "")}{(machine.Yu56.Eot ? ", EOT" : "")}{(machine.Yu56.WriteProtected ? ", WRITE-PROTECTED" : "")}{(machine.Yu56.Error ? ", ERROR" : "")}"
+                    : "YU56: not attached");
                 break;
             case "SHOW" when dev == "TAPES":
                 foreach (var f in Directory.GetFiles(tapeDir).OrderBy(x => x))
@@ -152,6 +173,7 @@ while (true)
     }
 }
 machine.Ptp.Detach();
+machine.Yu56.Detach();
 return 0;
 
 bool TryTapePath(string name, out string full, out string why)

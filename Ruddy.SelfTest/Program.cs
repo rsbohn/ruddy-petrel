@@ -6,10 +6,10 @@ using Ruddy;
 //   empty tape), byte-for-byte PTR->PTP copy (00h/FFh included),
 //   PTP with no tape mounted, and stop/resume preserving CPU,
 //   memory and tape position (the Ctrl-E / CONTINUE contract).
-// Usage: Ruddy.SelfTest <path-to-diag.rom>
+// Usage: Ruddy.SelfTest <path-to-diag.rom> [path-to-focal.rom] [path-to-tape-diag.rom]
 // Exit code 0 = all pass.
 
-if (args.Length < 1) { Console.Error.WriteLine("usage: Ruddy.SelfTest <diag.rom>"); return 2; }
+if (args.Length < 1) { Console.Error.WriteLine("usage: Ruddy.SelfTest <diag.rom> [focal.rom] [tape-diag.rom]"); return 2; }
 byte[] rom = File.ReadAllBytes(args[0]);
 int failures = 0;
 void Check(bool ok, string name)
@@ -183,6 +183,113 @@ int RunToHalt(Machine m, int budget = 5_000_000)
     Check(m.ReadByte(0x1234) == 0, "BOOT clears RAM");
 }
 
+
+// --- YU56: new host tape, one block write/read round trip ---
+{
+    string path = Path.Combine(Path.GetTempPath(), $"ruddy-yu56-{Guid.NewGuid():N}.tape");
+    byte[] pattern = new byte[YU56Drive.BlockSize];
+    for (int i = 0; i < pattern.Length; i++) pattern[i] = (byte)((i * 37) ^ 0xA5);
+    var drive = new YU56Drive();
+    try
+    {
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read))
+        {
+            drive.Attach(path, file, writable: true);
+            Check(drive.WriteBlock(pattern), "YU56 new tape writes one block");
+            Check(drive.BlockPosition == 1 && drive.BlockCount == 1, "YU56 write advances to block 1");
+            drive.Rewind();
+            byte[] actual = new byte[YU56Drive.BlockSize];
+            Check(drive.ReadBlock(actual), "YU56 reads one block after rewind");
+            Check(actual.SequenceEqual(pattern), "YU56 readback preserves distinct bit pattern");
+            drive.Detach();
+        }
+        Check(new FileInfo(path).Length == YU56Drive.BlockSize, "YU56 host file contains one block");
+    }
+    finally
+    {
+        if (drive.Mounted) drive.Detach();
+        File.Delete(path);
+    }
+}
+
+// Two adjacent blocks retain independent patterns and can be reread by seek.
+{
+    using var tape = new MemoryStream();
+    var drive = new YU56Drive();
+    drive.Attach("two-blocks", tape, writable: true);
+    byte[] be = Enumerable.Repeat((byte)0xBE, YU56Drive.BlockSize).ToArray();
+    byte[] fb = Enumerable.Repeat((byte)0xFB, YU56Drive.BlockSize).ToArray();
+    Check(drive.WriteBlock(be), "YU56 writes first adjacent test block");
+    drive.SetPositionLow(1); drive.SetPositionHigh(0); drive.Command(2);
+    Check(drive.WriteBlock(fb), "YU56 writes second adjacent test block");
+    drive.SetPositionLow(0); drive.SetPositionHigh(0); drive.Command(2);
+    byte[] got = new byte[YU56Drive.BlockSize];
+    Check(drive.ReadBlock(got) && got.SequenceEqual(be), "YU56 rereads first pattern");
+    Check(drive.ReadBlock(got) && got.SequenceEqual(fb), "YU56 rereads second pattern");
+    drive.Detach();
+}
+
+// --- YU56: guest-visible port path ---
+{
+    var m = new Machine();
+    using var tape = new MemoryStream();
+    m.Yu56.Attach("port-test", tape, writable: true);
+    Check((m.In(0x20) & 0x07) == 0x07, "YU56 ports: mounted, ready, BOT status");
+
+    byte[] pattern = new byte[YU56Drive.BlockSize];
+    for (int i = 0; i < pattern.Length; i++) pattern[i] = (byte)(i * 29 + 7);
+    m.Out(0x21, 4);
+    Check((m.In(0x20) & 0x20) != 0, "YU56 ports: write transfer becomes active");
+    foreach (byte b in pattern) m.Out(0x22, b);
+    Check(tape.Length == YU56Drive.BlockSize && (m.In(0x20) & 0x80) == 0,
+        "YU56 ports: write commits one block without error");
+
+    m.Out(0x23, 0); m.Out(0x24, 0); m.Out(0x21, 2);
+    Check((m.In(0x20) & 0x80) == 0 && (m.In(0x20) & 0x04) != 0,
+        "YU56 ports: seek returns to BOT");
+    m.Out(0x21, 3);
+    Check((m.In(0x20) & 0x20) != 0, "YU56 ports: read transfer becomes active");
+    byte[] actual = new byte[YU56Drive.BlockSize];
+    for (int i = 0; i < actual.Length; i++) actual[i] = m.In(0x22);
+    Check(actual.SequenceEqual(pattern), "YU56 ports: block readback is byte-for-byte");
+    Check((m.In(0x20) & 0x20) == 0,
+        "YU56 ports: read transfer completes");
+    m.Yu56.Detach();
+}
+
+// --- YU56: diagnostic ROM guest path ---
+if (args.Length > 2)
+{
+    string path = Path.Combine(Path.GetTempPath(), $"ruddy-yu56-guest-{Guid.NewGuid():N}.tape");
+    var m = new Machine();
+    m.LoadRom(File.ReadAllBytes(args[2]));
+    var transcript = new StringBuilder();
+    m.Console.Output = b => transcript.Append((char)b);
+    try
+    {
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read))
+        {
+            file.SetLength(11L * YU56Drive.BlockSize);
+            m.Yu56.Attach(path, file, writable: true);
+            m.Console.FeedInput("P A5\rW\rP 3C\rW\rS 0001\rR\rS 0000\rR\rS 000A\rP 5A\rW\rS 000A\rR\rQ\r");
+            RunToHalt(m);
+            string repeats(string hex) => string.Join(" ", Enumerable.Repeat(hex, YU56Drive.BlockSize));
+            Check(m.Cpu.Halted, "YU56 guest diagnostic halts");
+            Check(transcript.ToString().Contains(repeats("3C")),
+                "YU56 guest diagnostic reads block 1 pattern 3C");
+            Check(transcript.ToString().Contains(repeats("A5")),
+                "YU56 guest diagnostic reads block 0 pattern A5");
+            Check(transcript.ToString().Contains(repeats("5A")),
+                "YU56 guest diagnostic seeks and reads block 000A pattern 5A");
+            m.Yu56.Detach();
+        }
+    }
+    finally
+    {
+        if (m.Yu56.Mounted) m.Yu56.Detach();
+        File.Delete(path);
+    }
+}
 
 // --- M5.4: FOCAL function battery against the live ROM ---
 // Drives the FOCAL ROM in the emulator: feeds command lines, waits
