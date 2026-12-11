@@ -812,7 +812,7 @@ if (args.Length > 1)
     }
     // The bug M6.3 smoked out: print_number clobbered SI, so a
     // number first in a TYPE list lost the rest of the line.
-    Check(Eval("TYPE 1,2,3").Contains("\r\n1.0000 2.0000 3.0000\r\n"),
+    Check(Eval("TYPE 1,2,3").Contains("\r\n1.0000 2.0000 3.0000* "),
         "M6.3 TYPE list with a number first prints every item");
     Check(!Eval("COMMENT HELLO THERE").Contains("?"), "M6.3 COMMENT direct is silent");
     Check(!Eval("C SHORTHAND").Contains("?"), "M6.3 C abbreviation works");
@@ -856,25 +856,25 @@ if (args.Length > 1)
     string askAbort = FeedOut("GO", "1/0");
     Check(askAbort.Contains("?DIV0") && !askAbort.Contains("99.0000"),
         "M6.3 ASK expression error aborts the program");
-    Check(Eval("TYPE %8.04,3.5").Contains("\r\n    3.5000\r\n"),
+    Check(Eval("TYPE %8.04,3.5").Contains("\r\n    3.5000* "),
         "M6.3 %8.04 pads four left, four right");
-    Check(Eval("TYPE -3.5").Contains("\r\n-   3.5000\r\n"),
+    Check(Eval("TYPE -3.5").Contains("\r\n-   3.5000* "),
         "M6.3 format retained across commands, minus in sign column");
-    Check(Eval("TYPE %6.02,123.456").Contains("\r\n  123.46\r\n"),
+    Check(Eval("TYPE %6.02,123.456").Contains("\r\n  123.46* "),
         "M6.3 %6.02 rounds at the last printed digit");
-    Check(Eval("TYPE %4.02,9.999").Contains("\r\n 10.00\r\n"),
+    Check(Eval("TYPE %4.02,9.999").Contains("\r\n 10.00* "),
         "M6.3 rounding up across a digit boundary fits");
-    Check(Eval("TYPE %4.02,99.999").Contains("\r\n XX.XX\r\n"),
+    Check(Eval("TYPE %4.02,99.999").Contains("\r\n XX.XX* "),
         "M6.3 rounding up past the field is Xs, not truncation");
-    Check(Eval("TYPE %8.04,2^60").Contains("\r\n XXXX.XXXX\r\n"),
+    Check(Eval("TYPE %8.04,2^60").Contains("\r\n XXXX.XXXX* "),
         "M6.3 huge value in a small field is Xs");
-    Check(Eval("TYPE %8.04,-(2^60)").Contains("\r\n-XXXX.XXXX\r\n"),
+    Check(Eval("TYPE %8.04,-(2^60)").Contains("\r\n-XXXX.XXXX* "),
         "M6.3 negative overflow keeps its sign");
-    Check(Eval("T %1.0 FSGN(2.78)").Contains("\r\n 1\r\n"),
+    Check(Eval("T %1.0 FSGN(2.78)").Contains("\r\n 1* "),
         "M6.3 DEC comma-less format, %1.0, no point");
-    Check(Eval("TYPE %4.04,0.5").Contains("\r\n .5000\r\n"),
+    Check(Eval("TYPE %4.04,0.5").Contains("\r\n .5000* "),
         "M6.3 all-fraction field has no integer digit");
-    Check(Eval("TYPE %8.04,0").Contains("\r\n    0.0000\r\n"),
+    Check(Eval("TYPE %8.04,0").Contains("\r\n    0.0000* "),
         "M6.3 zero keeps one integer digit and trailing zeros");
     Check(Eval("TYPE %6.02,1,%8.04,2,!").Contains("    1.00     2.0000"),
         "M6.3 format can change mid-list");
@@ -895,17 +895,17 @@ if (args.Length > 1)
     string table = Eval("GO");
     Check(table.Contains("\r\n   1      1\r\n") && table.Contains("\r\n   3      9\r\n"),
         "M6.3 % table columns align");
-    Check(Eval("TYPE %0,3.5").Contains("\r\n3.5000\r\n"),
+    Check(Eval("TYPE %0,3.5").Contains("\r\n3.5000* "),
         "M6.3 %0 restores bare legacy format");
     Eval("TYPE %6.02");
     m.Cpu.Reset();
     RunUntilPrompt();
-    Check(Eval("TYPE 3.5").Contains("\r\n    3.50\r\n"),
+    Check(Eval("TYPE 3.5").Contains("\r\n    3.50* "),
         "M6.3 RESET preserves the retained format");
     m.ClearRam();
     m.Cpu.Reset();
     RunUntilPrompt();
-    Check(Eval("TYPE 3.5").Contains("\r\n3.5000\r\n"),
+    Check(Eval("TYPE 3.5").Contains("\r\n3.5000* "),
         "M6.3 BOOT restores bare legacy, not DEC %8.04");
 
     // --- M6.4: no silent wrong answers (Randall's choice over
@@ -921,14 +921,14 @@ if (args.Length > 1)
     }
     bool Err(string cmd) => Out(cmd).Contains("?");
     // TYPE $: empty, then creation order, subscripts, format.
-    Check(Out("TYPE $") == "\r\n* ", "M6.4 TYPE $ on an empty pool prints nothing");
+    Check(Out("TYPE $") == "* ", "M6.6 (M6.4 check, CVIT manners) TYPE $ on an empty pool prints nothing at all");
     Eval("SET X=1");
     Eval("SET X(3)=9");
     Eval("SET X(-3)=99");
     Eval("SET A=2.5");
     Check(Out("TYPE $") == "X=1.0000\r\nX(3)=9.0000\r\nX(-3)=99.0000\r\nA=2.5000\r\n* ",
         "M6.4 TYPE $ dumps the pool in creation order, negative subscript and all");
-    Check(Out("TYPE $,7").EndsWith("A=2.5000\r\n7.0000\r\n* "),
+    Check(Out("TYPE $,7").EndsWith("A=2.5000\r\n7.0000* "),
         "M6.4 $ is an ordinary TYPE item");
     Check(Out("TYPE %6.02,$").Contains("X=    1.00\r\n"),
         "M6.4 TYPE $ values use the retained % format");
@@ -959,9 +959,9 @@ if (args.Length > 1)
     Check(Out("TYPE 1,!") == "1.0000\r\n* ", "M6.4 TYPE 1,! byte-for-byte what it always was");
     Check(Out("TYPE !") == "\r\n* ", "M6.4 TYPE ! is one blank line");
     Check(Out("TYPE !!!!") == "\r\n\r\n\r\n\r\n* ", "M6.4 !!!! is four");
-    Check(Out("TYPE 1!,2") == "1.0000\r\n2.0000\r\n* ", "M6.4 TYPE 1!,2 keeps the 2");
-    Check(Out("TYPE 1#,2") == "1.0000\r2.0000\r\n* ", "M6.4 # is CR alone, overprint");
-    Check(Out("TYPE \"A\",!,\"B\"") == "A\r\nB\r\n* ", "M6.4 ! between strings");
+    Check(Out("TYPE 1!,2") == "1.0000\r\n2.0000* ", "M6.4 TYPE 1!,2 keeps the 2");
+    Check(Out("TYPE 1#,2") == "1.0000\r2.0000* ", "M6.4 # is CR alone, overprint");
+    Check(Out("TYPE \"A\",!,\"B\"") == "A\r\nB* ", "M6.4 ! between strings");
     Check(Out("FOR I=1,3;TYPE I,!") == "1.0000\r\n2.0000\r\n3.0000\r\n* ",
         "M6.4 FOR semicolon body, ,! inside it");
     // Brackets: matched, nested, mixed; mismatched is ?.
@@ -989,8 +989,8 @@ if (args.Length > 1)
     Eval("SET A=41");
     // M6.5 updated the next two: full semicolons are built, so
     // what M6.4 pinned as loud ? is now the language working.
-    Check(Out("SET A=1;TYPE A") == "\r\n1.0000\r\n* ",
-        "M6.5 (was M6.4 ?) SET A=1;TYPE A chains, SET's CRLF and all");
+    Check(Out("SET A=1;TYPE A") == "1.0000* ",
+        "M6.6 (was M6.4 ?, M6.5 CRLFs) SET A=1;TYPE A: SET silent, TYPE no final CRLF (rulings 2026-12-11)");
     CheckFn("A", 1);
     Check(Ordered(Eval("FOR I=1,3;SET A=I;TYPE A"), "1.0000", "2.0000", "3.0000"),
         "M6.5 (was M6.4 ?) a second ; in a FOR body is the body chain's");
@@ -1070,7 +1070,7 @@ if (args.Length > 1)
     Check(citizen.Contains("210.00") && citizen.Contains("S=210.0000") && citizen.Contains("X(4)=75.0000"),
         "M6.4 E literals + brackets + FOR ; + % + $ in one program");
 
-    Check(Out("TYPE 1,,2,") == "1.0000 2.0000\r\n* ",
+    Check(Out("TYPE 1,,2,") == "1.0000 2.0000* ",
         "M6.4 repeated/trailing TYPE commas eaten, CVIT manners");
     Check(!Err("COMMENT SEMICOLONS; AND [BRACKETS) ARE FINE HERE"),
         "M6.4 COMMENT still owns its whole line");
@@ -1094,11 +1094,11 @@ if (args.Length > 1)
         return n;
     }
     Eval("ERASE"); Eval("TYPE %0");
-    Check(Out("TYPE 1;TYPE 2;TYPE 3") == "1.00002.00003.0000\r\n* ",
-        "M6.5 chain: TYPE's final CRLF is suppressed when ; follows, kept at end of line");
+    Check(Out("TYPE 1;TYPE 2;TYPE 3") == "1.00002.00003.0000* ",
+        "M6.6 (M6.5 chain, CVIT manners) TYPE prints no final CRLF, ; or end of line alike; the prompt rides");
     Check(Out(";; TYPE 4 ; ;") == "4.0000* ",
         "M6.5 empty statements are free: leading ;;, trailing ;, spaces (CVIT)");
-    Check(Out("TYPE \"A;B\";TYPE 5") == "A;B5.0000\r\n* ",
+    Check(Out("TYPE \"A;B\";TYPE 5") == "A;B5.0000* ",
         "M6.5 a semicolon inside a string is literal");
     Check(Err("SET A=1 TYPE A") && Err("TYPE 1 2;TYPE 3") && Err("SET A=1;2"),
         "M6.5 no implicit separation: M6.4 garbage is still ? inside a chain");
@@ -1117,7 +1117,7 @@ if (args.Length > 1)
     string strictAns = FeedOut("ASK N;TYPE 9", "7;8");
     Check(strictAns.Contains("?") && !strictAns.Contains("9.0000"),
         "M6.5 an ASK answer is still one expression, whole line: 7;8 is ?");
-    Check(Out("TYPE %6.02;TYPE 3.5") == "    3.50\r\n* ",
+    Check(Out("TYPE %6.02;TYPE 3.5") == "    3.50* ",
         "M6.5 bare % format in a chain: retained, no blank line");
     Eval("TYPE %0"); Eval("SET Y=2026"); Eval("SET D=26");
     Check(Out("TYPE \" \"D\", \"Y!") == " 26.0000, 2026.0000\r\n* ",
@@ -1244,7 +1244,7 @@ if (args.Length > 1)
         "M6.5 an error in a FOR body abandons the loop, once");
 
     // IF, legacy nonzero form beside the new one.
-    Check(Out("IF (1),TYPE 1;TYPE 2") == "1.00002.0000\r\n* ",
+    Check(Out("IF (1),TYPE 1;TYPE 2") == "1.00002.0000* ",
         "M6.5 nonzero IF body is the rest of the line, a full chain");
     Check(Out("IF (0),TYPE 1;TYPE 2") == "* ",
         "M6.5 false IF skips the whole rest of the line");
@@ -1328,10 +1328,12 @@ if (args.Length > 1)
     // one mechanical adaptation (55 one-digit-step targets gained
     // their zero; Ruddy reads 4.1 as step 1 by Randall's ruling,
     // CVIT as 4.10), nothing else. Content is the test; the layout
-    // deltas are Ruddy's manners, named in the spec: SET prints a
-    // CRLF so every cell lands on its own line, numbers carry four
-    // decimals (day number 46350 prints 4.00006350.0000), and an
-    // end-of-line TYPE still ends its line.
+    // delta left is four decimals (day number 46350 prints
+    // 4.00006350.0000). M6.6, Randall's two rulings of 2026-12-11:
+    // SET went silent, then "TYPE goes CVIT manners" (no final
+    // CRLF) -- so 5.20's end-of-line pad space pads instead of
+    // breaking, and the whole grid holds, single digits, blank
+    // cells and the minus of -45 included. Pinned row by row.
     string FeedBig(params string[] lines)
     {
         int st = sb.Length;
@@ -1359,21 +1361,27 @@ if (args.Length > 1)
     Check(nov.Contains("NOVEMBER 2026.0000") && novDays && !nov.Contains("31.0000")
         && Count(nov, "   \r\n") == 0,
         "M6.5 calendar November 2026: 30 days, the 1st a Sunday, zero blank cells (zero-trip FOR)");
-    Check(nov.Contains("7.0000\r\n\r\n") && nov.Contains("14.0000\r\n\r\n")
-        && nov.Contains("28.0000\r\n\r\n") && !nov.Contains("\n8.0000\r\n\r\n") && nov.Contains("BYE"),
-        "M6.5 calendar week breaks after Saturdays 7/14/28, not after Sunday the 8th; 0 says BYE");
+    Check(nov.Contains("  1.0000  2.0000  3.0000  4.0000  5.0000  6.0000  7.0000\r\n")
+        && nov.Contains("  8.0000  9.0000 10.0000 11.0000 12.0000 13.0000 14.0000\r\n")
+        && nov.Contains(" 15.0000 16.0000 17.0000 18.0000 19.0000 20.0000 21.0000\r\n")
+        && nov.Contains(" 22.0000 23.0000 24.0000 25.0000 26.0000 27.0000 28.0000\r\n")
+        && nov.Contains(" 29.0000 30.0000\r\n") && nov.Contains("BYE"),
+        "M6.6 calendar November, CVIT TYPE manners: the whole grid holds, single digits padded in row; 0 says BYE");
     string oct = FeedBig("GO", "1", "2026", "10", "0");
-    Check(oct.Contains("OCTOBER 2026.0000") && oct.Contains("31.0000")
-        && Count(oct, "   \r\n") == 4 && oct.Contains("3.0000\r\n\r\n"),
-        "M6.5 calendar October 2026: 31 days, the 1st a Thursday, four blank cells, break after the 3rd");
+    Check(oct.Contains("OCTOBER 2026.0000")
+        && oct.Contains("              1.0000  2.0000  3.0000\r\n")
+        && oct.Contains("  4.0000  5.0000  6.0000  7.0000  8.0000  9.0000 10.0000\r\n")
+        && oct.Contains(" 11.0000 12.0000 13.0000 14.0000 15.0000 16.0000 17.0000\r\n")
+        && oct.Contains(" 25.0000 26.0000 27.0000 28.0000 29.0000 30.0000 31.0000\r\n"),
+        "M6.6 calendar October 2026, CVIT manners: 31 days, the 1st a Thursday, four blank cells in the first row (14 spaces), every row holds");
     string date = FeedBig("GO", "3", "2026", "11", "26", "0");
     Check(date.Contains("THURSDAY, NOVEMBER 26.0000, 2026.0000")
         && date.Contains("DAY NUMBER 4.00006350.0000"),
         "M6.5 calendar date: Thursday, November 26 2026, day number 46350 (4|6350, four decimals)");
     string diff = FeedBig("GO", "4", "2026", "10", "12", "2026", "11", "26", "0");
     string rev = FeedBig("GO", "4", "2026", "11", "26", "2026", "10", "12", "0");
-    Check(diff.Contains("DIFFERENCE 45.0000") && rev.Contains("DIFFERENCE -\r\n45.0000"),
-        "M6.5 calendar between: 45 days, and -45 reversed (the minus on its own line: end-of-line TYPE)");
+    Check(diff.Contains("DIFFERENCE 45.0000 DAYS") && rev.Contains("DIFFERENCE -45.0000 DAYS"),
+        "M6.6 calendar between: 45 days, and -45 reversed with the minus in place (CVIT manners)");
     Check(FeedBig("GO", "3", "2026", "13", "0").Contains("?BAD DATE"),
         "M6.5 calendar refuses month 13 and returns to the menu");
     string year = FeedBig("GO", "2", "2026", "0");
@@ -1381,6 +1389,152 @@ if (args.Length > 1)
             "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER")
         && year.Contains("29.0000") && year.Contains("BYE"),
         "M6.5 calendar whole year: FOR M=1,12;D 10, twelve months in order");
+
+    // --- M6.6: the finish (Randall, 2026-12-11: "SET goes
+    // silent, finish with docs and V1.0"). The SET delta was
+    // verified by whole-transcript capture, not by re-blessing
+    // checks: the post-SET battery transcript is the baseline
+    // with exactly 2047 CRLF pairs deleted and no other byte
+    // moved, and the banner delta is exactly 7 substitutions of
+    // FOCAL/86 V0.5 -> V1.0 (docs/focal-completion.md). Three
+    // checks moved, above. What is new here is acceptance:
+    // programs the finished language should simply carry.
+    Check(sb.ToString().StartsWith("FOCAL/86 V1.0\r\n* "),
+        "M6.6 banner is FOCAL/86 V1.0");
+    Check(Out("SET A=5") == "* ",
+        "M6.6 direct SET is silent: readline's CRLF, then the prompt");
+    Check(Out("SET A=1/0").Contains("?DIV0") && Err("SET A=1 XYZ"),
+        "M6.6 SET errors are unchanged by the silence: ?DIV0, and ? for garbage");
+    CheckFn("A", 5); // neither error stored anything
+
+    // TYPE goes CVIT manners (Randall, 2026-12-11, second ruling
+    // of the day): no final CRLF, and the prompt prints no CRLF
+    // of its own either -- CVIT's main_loop exactly (biscvit
+    // scripts/focal.py: s_prompt is "*", h_type just returns).
+    // Whole-transcript proof, like SET: the post-TYPE battery
+    // transcript is the 412-PASS one with exactly 661 CRLF pairs
+    // deleted and no other byte moved (docs/focal-completion.md).
+    // 28 checks moved, above. Errors keep Ruddy's door (no
+    // leading CRLF; CVIT's messages lead with one) -- pinned.
+    Check(Out("TYPE 5") == "5.0000* ",
+        "M6.6 direct TYPE 5: no final CRLF, the prompt rides the line (CVIT)");
+    Check(Out("TYPE 5!") == "5.0000\r\n* ",
+        "M6.6 TYPE 5! is the newline, asked for");
+    Check(Out("TYPE") == "* " && Out("TYPE %6.02") == "* ",
+        "M6.6 bare TYPE and a format-only line are silent (CVIT)");
+    Eval("TYPE %0");
+    Check(Out("TYPE 1#") == "1.0000\r* ",
+        "M6.6 trailing # is CR alone, no CRLF after it");
+    Check(Out("TYPE 1,1/0") == "1.0000 ?DIV0\r\n* "
+        && Out("TYPE 1 2") == "1.0000?\r\n* ",
+        "M6.6 error mid-TYPE: partial output stands, ? where it fell, error ends in CRLF (Ruddy's door, not CVIT's leading CRLF)");
+    Eval("ERASE");
+    Eval("1.10 TYPE 1");
+    Eval("1.20 TYPE 2");
+    Eval("1.30 TYPE \" END\"");
+    Eval("1.40 QUIT");
+    Check(Out("GO") == "1.00002.0000 END* ",
+        "M6.6 stored TYPEs without ! continue the line across lines; QUIT hands the prompt the line");
+
+    // Dullboy, the flock hello-world, bounded: five lines, not
+    // the full haunting. Readline uppercases, as it always has.
+    Eval("ERASE");
+    Eval("1.10 COMMENT DULLBOY, BOUNDED FOR THE BATTERY");
+    Eval("1.20 FOR I=1,5;DO 2");
+    Eval("1.30 QUIT");
+    Eval("2.10 TYPE \"ALL WORK AND NO PLAY MAKE JACK A DULL BOY.\",!");
+    Check(Count(Eval("GO"), "ALL WORK AND NO PLAY MAKE JACK A DULL BOY.\r\n") == 5,
+        "M6.6 dullboy: five lines exactly, QUIT keeps GO out of group 2");
+
+    // A table program V0.5 could not write at all: the sieve.
+    // Subscripted pool as the table, FOR with a computed step,
+    // legacy IF bodies, a three-way IF for the row breaks, and
+    // % fields -- and because SET is silent and the TYPEs chain
+    // with ';', the grid simply holds, which is the point.
+    Eval("ERASE");
+    Eval("1.10 COMMENT SIEVE OF ERATOSTHENES TO 50");
+    Eval("1.20 FOR I=2,50;SET P(I)=1");
+    Eval("1.30 FOR I=2,7;DO 2");
+    Eval("1.40 SET C=0;FOR I=2,50;DO 3");
+    Eval("1.50 TYPE %0,\"PRIMES\",C,!");
+    Eval("1.60 QUIT");
+    Eval("2.10 IF (P(I)),FOR J=I*I,I,50;SET P(J)=0");
+    Eval("3.10 IF (P(I)),DO 4");
+    Eval("4.10 TYPE %4.00,I;SET C=C+1");
+    Eval("4.20 IF (C-FITR(C/5)*5) 4.90,4.30,4.90");
+    Eval("4.30 TYPE !");
+    Eval("4.90 COMMENT");
+    string sieve = Eval("GO");
+    Check(sieve.Contains("    2    3    5    7   11\r\n")
+        && sieve.Contains("   13   17   19   23   29\r\n")
+        && sieve.Contains("   31   37   41   43   47\r\n")
+        && sieve.Contains("PRIMES 15.0000\r\n"),
+        "M6.6 sieve to 50: 15 primes in %4.00 rows, grid holds");
+
+    // Mandelbrot on the Forth battery's own ground
+    // (scripts/forth_battery.py: fixed point scale 64, cap 20,
+    // same escape test, same character map). The arithmetic is
+    // integers well inside the 24-bit mantissa and the divisions
+    // are by 32 and 64, so FITR makes FOCAL exact here, not
+    // approximate: the grid must match the host model byte for
+    // byte, the same model that verifies Forth. A same-grid
+    // attempt failed on V0.5 quirks in December; the finished
+    // language does not quirk -- the full 17x49 Forth grid ran
+    // as an M6.6 probe, exact (about 205M emulator steps, some
+    // 11 s, against a 2 s battery: disproportionate per build,
+    // recorded in docs/focal-completion.md). The battery runs
+    // the identical program at double step, 9x25.
+    Eval("ERASE");
+    Eval("1.10 COMMENT MANDELBROT, THE FORTH GRID: SCALE 64, CAP 20");
+    Eval("1.20 FOR Y=64,-16,-64;DO 2");
+    Eval("1.30 QUIT");
+    Eval("2.10 FOR X=-128,8,64;DO 3");
+    Eval("2.20 TYPE !");
+    Eval("3.10 SET A=0;SET B=0;SET N=0");
+    Eval("3.20 IF (N-20) 3.30,3.60,3.60");
+    Eval("3.30 IF (FABS(A)-128) ,,3.60;IF (FABS(B)-128) ,,3.60");
+    Eval("3.35 IF (A*A+B*B-16384) ,,3.60");
+    Eval("3.40 SET T=FITR(A*B/32)+Y;SET A=FITR((A*A-B*B)/64)+X");
+    Eval("3.50 SET B=T;SET N=N+1;GO 3.20");
+    Eval("3.60 DO 4");
+    Eval("4.10 IF (N-20) 4.20,,4.20;TYPE \"#\";RETURN");
+    Eval("4.20 IF (N-2) ,4.30,4.30;TYPE \" \";RETURN");
+    Eval("4.30 IF (N-4) ,4.40,4.40;TYPE \".\";RETURN");
+    Eval("4.40 IF (N-6) ,4.50,4.50;TYPE \":\";RETURN");
+    Eval("4.50 IF (N-9) ,4.60,4.60;TYPE \"-\";RETURN");
+    Eval("4.60 IF (N-12) ,4.70,4.70;TYPE \"=\";RETURN");
+    Eval("4.70 IF (N-16) ,4.80,4.80;TYPE \"+\";RETURN");
+    Eval("4.80 TYPE \"*\";");
+    int MCount(int cr, int ci)
+    {
+        int zr = 0, zi = 0, n = 0;
+        while (true)
+        {
+            if (Math.Abs(zr) > 128 || Math.Abs(zi) > 128 || zr * zr + zi * zi > 16384 || n == 20) return n;
+            int nzi = zr * zi / 32 + ci;        // C# int division truncates
+            int nzr = (zr * zr - zi * zi) / 64 + cr; // toward zero, as FITR does
+            zr = nzr; zi = nzi; n++;
+        }
+    }
+    char MCh(int n) => n == 20 ? '#' : n < 2 ? ' ' : n < 4 ? '.' : n < 6 ? ':'
+        : n < 9 ? '-' : n < 12 ? '=' : n < 16 ? '+' : '*';
+    var grid = new StringBuilder();
+    for (int ci = 64; ci >= -64; ci -= 16)
+    {
+        for (int cr = -128; cr <= 64; cr += 8) grid.Append(MCh(MCount(cr, ci)));
+        grid.Append("\r\n");
+    }
+    Check(FeedBig("GO").Contains(grid.ToString()),
+        "M6.6 Mandelbrot 9x25, scale 64 cap 20: byte-exact against the Forth battery's host model");
+
+    // Text tapes are the compatibility contract: a V0.5-era
+    // WRITE-format tape loads and runs under V1.0 unchanged
+    // (the calendar tape above is the large witness).
+    Eval("ERASE");
+    m.Ptr.Attach("old.foc", Encoding.ASCII.GetBytes("1.10 SET A=6*7\r\n1.20 TYPE A,!\r\n"));
+    Check(Eval("LIBRARY LOAD").Contains("2 LINES LOADED") && Eval("GO").Contains("42.0000\r\n"),
+        "M6.6 a V0.5-format text tape still loads and runs");
+    m.Ptr.Detach();
 }
 
 

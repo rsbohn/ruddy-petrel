@@ -3,9 +3,11 @@ adaptation only (M6.5): CVIT reads a one-digit step as tens
 (4.1 is 4.10); Ruddy's ruled parse reads it plain (4.1 is
 step 1, Randall 2026-12-04), so every one-digit-step target
 gained its zero -- 55 targets on 29 lines. Nothing else was
-touched: the SET blank lines and four-decimal cells are
-Ruddy's own manners showing, named in docs/focal-completion.md
-rather than papered over here. LOAD skips these splice lines.
+touched. SET went silent and TYPE went CVIT manners in V1.0
+(M6.6, Randall 2026-12-11), so the whole grid holds -- single
+digits, blank cells, the minus of -45. Four decimals are the
+bare default still showing; see docs/focal-completion.md.
+LOAD skips these splice lines.
 1.10 T !"CVIT CALENDAR  (DAY 0 = MON 1 JAN 1900)"!
 1.20 T !"1 MONTH 2 YEAR 3 DATE 4 BETWEEN 0 QUIT"!
 1.30 A "CHOICE "C;I (C) 1.90,1.90

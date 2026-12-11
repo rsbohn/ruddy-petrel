@@ -5,7 +5,8 @@ the pair" -- FOCAL and Forth go to Rhys Weatherley's TMS9900
 emulator (uebios) only after Ruddy's FOCAL is a language worth
 porting. This document is the completion plan. V0.5 was
 milestone-complete (paper tape was the last item on its list),
-not FOCAL-complete.
+not FOCAL-complete. Done 2026-12-11: M6.1-M6.6 below,
+banner FOCAL/86 V1.0, 418 checks; reference in docs/focal.md.
 
 ## Gaps, verified in the V0.5 source (rom/focal.asm)
 
@@ -502,38 +503,225 @@ for_hdr_error`, and M6.4's check said so immediately. ROM
 listing's emitted bytes, cpu 8086 standing guard, code ends
 near 0x2AF6 with some 54 KB of padding still free.
 
-### M6.6 -- acceptance, and what is left to rule
+### M6.6 -- the finish: SET silent, TYPE CVIT manners, acceptance, docs, V1.0 (done 2026-12-11, uncommitted)
 
-- A table/array program V0.5 could not write at all, dullboy,
-  and the full existing batteries still green. (Calendar-style
-  FITR work is done: the calendar itself, M6.5.)
-- Docs brought current (`docs/focal.md` still describes V0.5
-  limits), and the banner version bump is Randall's decision,
-  not a side effect of a milestone.
-- E format still wants the manual page and the DEC-vs-CVIT
-  pick. SET's CRLF wants a ruling (M6.5 above) -- it is the
-  one manner that makes CVIT programs look wrong while being
-  right.
+Rulings, Randall 2026-12-11: "SET goes silent, finish with docs
+and V1.0" -- and, on seeing the calendar half-hold, "TYPE goes
+CVIT manners, then commit V1.0." M6.1-M6.5 are committed on focal-complete (a89e546,
+73d4175, 132346e, 1eeea37, cea92a7; the "uncommitted" in their
+headings was true when written). This milestone is not, pending
+his word, as always.
+
+SET silent, with diff discipline rather than re-blessing. The
+whole FOCAL console transcript of the battery was captured raw
+before and after each change, SET and banner separately:
+
+- Baseline (cea92a7, 404 PASS): 35,668 transcript bytes.
+- SET only (ok_msg and its print removed, nothing else):
+  31,574 bytes, and a state-set alignment proves the new
+  transcript is the old with exactly 2,047 whole CRLF pairs
+  deleted -- zero insertions, substitutions or other
+  deletions. Errors from SET are therefore unchanged by
+  construction, and a battery check pins ?DIV0 and ? besides.
+  Exactly three checks moved: the M6.5 SET-chain byte check and
+  the two calendar layout checks, updated to the captured
+  bytes. Direct mode loses nothing: readline echoed the CRLF,
+  the prompt follows (`SET A=5` replies with just `* `).
+- Banner only (FOCAL/86 V1.0, source header rewritten from its
+  stale V0.4): the transcript is exactly the SET transcript
+  with 7 banner substitutions, no other byte moved. The battery
+  had never pinned the banner; it does now.
+
+ERASE and stored-line entry still print a CRLF each; those are
+named manners in docs/focal.md.
+
+TYPE goes CVIT manners, same discipline, precedent read first.
+CVIT (biscvit scripts/focal.py) is unambiguous: h_type just
+returns -- bare TYPE silent, ! the only newline, # CR alone, a
+trailing % prints nothing -- and main_loop prints the prompt
+("*", no CRLF, no trailing space) with nothing before it, so
+the prompt rides the line after a direct TYPE. Ruddy mirrors
+that exactly, prompt included ("* " keeps its space); a
+program that ends or QUITs without ! hands the prompt its
+line. Two places Ruddy deliberately does not follow: $ is
+DEC's, absent in CVIT (empty pool now silent, nonempty ends
+each entry in CRLF), and errors keep Ruddy's door -- CVIT's
+messages lead with a CRLF, Ruddy's print where they stand and
+end in one (TYPE 1,1/0 is `1.0000 ?DIV0`), because only TYPE
+was ruled. Implementation is type_end becoming a bare ret;
+the ROM shrank 14 bytes.
+
+- Before (the 412-PASS tree above): 33,604 transcript bytes.
+- TYPE only: 32,282 bytes, and the state-set alignment proves
+  exactly 661 whole CRLF pairs deleted -- zero insertions
+  (the prompt grew nothing), substitutions or other deletions.
+  28 checks moved, all to the captured bytes: 14 direct-mode
+  %/list checks whose expected final CRLF became the riding
+  prompt, 10 byte-exact !/#/chain/IF/$ checks, the SET-chain
+  check, and the three calendar layout checks (November,
+  October, between). Sieve, dullboy and Mandelbrot bytes are
+  unchanged block-for-block in the transcript -- they already
+  chained or asked for !. Six checks added pinning the new
+  manners: direct TYPE 5, TYPE 5!, bare TYPE and format-only
+  silence, trailing #, error mid-TYPE, and stored TYPEs
+  continuing a line across lines to QUIT.
+
+The calendar, the picture. November 2026 after both rulings,
+verbatim from the machine (CRLF as line breaks, spaces as
+printed; the full session also carries the menu, prompts and
+BYE, and the battery pins the rows):
+
+```text
+   NOVEMBER 2026.0000
+  S  M  T  W  T  F  S
+  1.0000  2.0000  3.0000  4.0000  5.0000  6.0000  7.0000
+  8.0000  9.0000 10.0000 11.0000 12.0000 13.0000 14.0000
+ 15.0000 16.0000 17.0000 18.0000 19.0000 20.0000 21.0000
+ 22.0000 23.0000 24.0000 25.0000 26.0000 27.0000 28.0000
+ 29.0000 30.0000
+```
+
+Honest reading: the grid holds, whole. Silent SET fixed 5.30
+(`T J;S X=...`); CVIT TYPE manners fixed 5.20, whose end-of-line
+pad space now pads instead of breaking. October's four blank
+cells sit in its first row (14 spaces, then the 1st, a
+Thursday), 31 days, every row clean; the minus of -45 is in
+place (`DIFFERENCE -45.0000 DAYS`); DATE still THURSDAY,
+NOVEMBER 26, day number 46350; month 13 refused; the whole
+year twelve months in order; 0 says BYE and exits through
+G 99.99. What still shows is only four decimals, the bare
+default: `NOVEMBER 2026.0000`, 46350 as `4.00006350.0000`.
+The price, named: direct mode feels like CVIT now -- TYPE 5
+and the prompt share a line unless you ask for !.
+
+Acceptance citizens, small:
+
+- Dullboy, bounded: five lines of ALL WORK AND NO PLAY MAKE
+  JACK A DULL BOY. (readline uppercases, as always), QUIT
+  keeping GO out of the subroutine group. Exact count pinned.
+- The sieve to 50, the table program V0.5 could not write:
+  subscripted pool as the table, FOR with a computed step
+  (`FOR J=I*I,I,50`), legacy IF bodies, a three-way IF for row
+  breaks, %4.00 fields. 15 primes in three clean rows, pinned
+  byte-for-byte; listing in docs/focal.md.
+- Mandelbrot on the Forth battery's own ground
+  (scripts/forth_battery.py: fixed point scale 64, cap 20, same
+  escape test, same character map; XR -128..64 step 4, YR
+  64..-64 step -8). The December same-grid attempt failed on
+  V0.5 quirks; the finished language did not quirk once --
+  chains, three-way IF blanks, FITR and silent SET are the
+  whole program. Integers sit well inside the 24-bit mantissa
+  and the divisions are by 32 and 64, so this is exact, not
+  approximate: the full 17x49 grid matched the host model (the
+  same model that verifies Forth, transcribed; the Forth
+  battery itself was not rerun for this) byte for byte, grid
+  sha256 37069daddeb559a3012dd5a5f7d9312af86e0feb4c640e5c5adf0d18e61ac7cf.
+  Cost: about 205M emulator steps for GO, some 11 s wall against
+  a 2 s battery -- disproportionate per build, so the full grid
+  is a probe recorded here and the battery runs the identical
+  program at double step (9x25, about 56M steps), verified
+  against the model computed in the test, not eyeballed.
+
+```text
+     ................:::::::--**#::::............
+    ...............::::::::-*+#+=-:::::..........
+   ..............::::::----=#####---::::.........
+  ............:::::::-=##+#########=+=+::........
+  .........:::::::---=+###############=-::.......
+ .....:::::-+---=---=##################+:::......
+ .::::::::--=######+###################=:::......
+ :::::----=+###########################-:::......
+#####################################=--:::......
+ :::::----=+###########################-:::......
+ .::::::::--=######+###################=:::......
+ .....:::::-+---=---=##################+:::......
+  .........:::::::---=+###############=-::.......
+  ............:::::::-=##+#########=+=+::........
+   ..............::::::----=#####---::::.........
+    ...............::::::::-*+#+=-:::::..........
+     ................:::::::--**#::::............
+```
+
+- A V0.5-format text tape still loads and runs; the calendar
+  tape is the large witness. Text was the right contract.
+
+Docs that tell the truth: docs/focal.md rewritten as the V1.0
+language reference a 9900 porter needs (commands, chains, both
+IF forms, pool, functions, TYPE and %, limits, errors,
+lifetimes, dialect table, board layer with label names and line
+ranges; every transcript captured from the ROM or pinned in the
+battery). README status and M6 section; the calendar tape's
+splice header no longer claims SET blank lines. Historical
+banners stay historical: operator.md's V0.1 session is labelled
+illustrative, README's milestone sections say what the banner
+was then, focal.asm keeps its V0.5 LIBRARY comment.
+
+Battery 404 -> 418 PASS / 0 FAIL on quack (412 after SET and
+acceptance, 6 more pinning TYPE manners). ROM exactly 65,536
+bytes; interpreter 0x0000-0x2AEC, 10,989 bytes, then 54,531
+bytes of 0xFF padding and the reset vector. Zero 0F at opcode
+position in the listing (3,592 emitting lines parsed, prefixes
+skipped; 21 lines carry a 0F operand byte, displacements and
+type_bang's address, none an instruction), `cpu 8086` standing
+guard. RAM: scratch and state low (0x0200 buffer, 0x0300 pool
+count/FRAN/format/chain, 0x0400-0x0DFF remainder slots, 0x2200
+float scratch, 0x2400 frames, 0x2800 library, 0x3000 FOR
+bodies), program 0x4000-0x83FF, pool 0x8400-0x93FF, stack from
+0xFFFE; asserts pin the regions apart.
+
+## Shipped in V1.0, Randall can overturn
+
+The flagged defaults, consolidated. Each was named in its
+milestone; none was ratified one by one, and V1.0 ships them:
+
+- `^` exponent outside int16 is `?OVF` (CVIT clamps to +-32767).
+- A negative `^` exponent reciprocates the base first
+  (`2^-1000` is `?UNF`, `0.5^-1000` is `?OVF`).
+- `FRAN` replays its cold sequence from BOOT and continues
+  across RESET; argument ignored.
+- `%0` restores the bare legacy TYPE default; the power-on
+  default is bare, not DEC padded `%8.04`.
+- `IF (1),` is all-blank three-way fall-through, a quiet no-op,
+  because it is a legal target list. Blank targets, group
+  targets and `0` as blank likewise.
+- WRITE and LIBRARY SAVE preserve current_line (taken in M6.5
+  without a ruling); unmounted LIBRARY `?` aborts.
+- A stored bare `GO` is a jump to the start, not a nested run;
+  direct `GO` line and taken direct three-way `IF` run the
+  program; missing lines fall to the next, missing `DO` is a
+  no-op.
+- E right after digits is always the exponent marker; brackets
+  close with their own kind; subscripts and calls stay `()`;
+  plain `?` for syntax, `?FUN` the only new message.
+- `FSGN(0)=0`, `0^0=1`, step-0 FOR counts positive, ERASE and
+  line entry still print a CRLF.
+
+## Parked, named
+
+- E format (`%` alone): wants the manual page and the
+  DEC-vs-CVIT pick (DEC `%`, CVIT automatic, or neither). `?`
+  until then, pinned.
+- The emulator still executes 386-style 0F 8x; removing it
+  makes the next relapse fail loudly. The ROM has none.
+- Invalid-value encoding: unruled, and errors as messages that
+  abort is the established contract.
+- Abbreviation misspellings (`SETX`, any C-word): a word table
+  and a ruling on legal prefixes, if ever wanted.
+- A false legacy IF body is unread until it runs; garbage in a
+  stored line that never executes likewise. Partial output
+  before a `?` stands. MODIFY, trace and two-letter names are
+  ruled out, not parked.
 
 ## Open questions for Randall
 
-1. Ratify `%0` as the restore-legacy spelling, and pick E
-   format: DEC `%` alone, CVIT automatic, or neither?
-2. ~~Audit rulings: IF form, full semicolons, TYPE $ and
-   brackets~~ -- settled by building them: $ and brackets
-   M6.4, both IF forms and full semicolons M6.5. New, from
-   M6.5: should SET be silent like CVIT's (its CRLF unmakes
-   the calendar grid), is `IF (1),` as all-blank fall-through
-   acceptable, and WRITE/SAVE preserving current_line was
-   taken without a ruling -- ratify?
-3. Banner version when this lands (V0.6? V1.0?).
-4. Ratify or overturn M6.2's flagged defaults: exponent
-   past int16 is `?OVF` (CVIT clamps), negative exponent
-   reciprocates the base first, FRAN replays from BOOT and
-   continues across RESET, unknown F-names stay variable F
-   (CVIT: `?FUN`).
-5. Remove the emulator's 386-style 0F 8x support, so the
-   next relapse fails loudly instead of running?
+1. E format: DEC `%` alone, CVIT automatic, or neither?
+2. Remove the emulator's 0F 8x support?
+3. Anything in "shipped, can overturn" to overturn?
+4. ~~SET's CRLF, banner version, TYPE's final CRLF~~ -- ruled
+   2026-12-11: SET silent, V1.0, TYPE goes CVIT manners (prompt
+   rides the line, CVIT's own feel; overturnable if direct mode
+   wants a fresh-line prompt). The language is finished; the
+   9900 port starts when he says so.
 
 ## Standing constraints
 

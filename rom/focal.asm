@@ -1,8 +1,18 @@
-; Ruddy Petrel FOCAL/86 V0.4
-; Prompt, SET, TYPE, expressions (+ - * /, parentheses), and the
-; M5.4 functions FABS, FSQT, FSIN, FCOS, FATN, FEXP, FLOG.
-; Values are packed software floats (24-bit mantissa + 8-bit exponent),
-; displayed with four decimal places, rounded. See FocalFloat.cs.
+; Ruddy Petrel FOCAL/86 V1.0 (M6.6, 2026-12-11; Randall: "SET
+; goes silent, finish with docs and V1.0"; then, same day,
+; "TYPE goes CVIT manners" -- no final CRLF)
+; The finished language: group.step program lines (256 x 62),
+; subscripted variables in a 512-entry pool, semicolon chains,
+; both IF forms (Ruddy nonzero and DEC three-way), pre-test FOR,
+; DO line/group, ASK prompts and lists, TYPE with % format, !
+; # and $, COMMENT, LIBRARY SAVE/LOAD paper tape, and the
+; functions FABS FSQT FSIN FCOS FATN FEXP FLOG FITR FSGN FRAN
+; with ^, E literals and []/<> grouping. No silent wrong answers:
+; everything typed is right or errors loudly (?OVF ?UNF ?DIV0
+; ?DOM ?VAR ?FUN ?). Values are packed software floats (24-bit
+; mantissa + 8-bit exponent), rounded throughout; TYPE defaults
+; to four decimal places. Reference: docs/focal.md; how it got
+; here: docs/focal-completion.md; float oracle: FocalFloat.cs.
         bits 16
         cpu 8086                ; pure 8086, enforced: M6.1 found
                                 ; 22 pre-existing 0F 8x near jumps
@@ -105,9 +115,14 @@ read_done:
         mov [es:bx],ax
         mov ax,[es:fp_a+2]
         mov [es:bx+2],ax
-        mov si,ok_msg
-        call puts
-        ret
+        ret                     ; M6.6, ruling Randall 2026-12-11:
+                                ; SET is silent, CVIT manners. The
+                                ; ok_msg CRLF it printed since V0.4
+                                ; unmade every grid a program drew
+                                ; (the M6.5 calendar: each cell on
+                                ; its own line). Direct mode loses
+                                ; nothing: readline echoed the CRLF
+                                ; already, the prompt follows.
 set_fp_error:
         call fp_report_error
         ret
@@ -119,12 +134,18 @@ set_error:
 ; (CR alone), $ (the symbol dump, below), or an expression.
 ; ! and # are CVIT's h_type items (M6.4; Ruddy used to know
 ; ! only after a comma at the very end, read TYPE ! as 0.0000,
-; and lose the 2 in TYPE 1!,2). CVIT prints no final CRLF at
-; all; Ruddy always has, and keeps it -- with one rule so the
-; old ,! idiom stays byte-for-byte: a ! (or a $ dump, which
-; ends in CRLF) as the last item suppresses the final one.
-; So TYPE 1,! is exactly what it always was, TYPE ! is one
-; blank line, !!!! is four, and TYPE 1#,2 overprints. A comma
+; and lose the 2 in TYPE 1!,2). Ruling, Randall 2026-12-11:
+; "TYPE goes CVIT manners" -- no final CRLF, ever, exactly
+; CVIT's h_type (biscvit scripts/focal.py: bare TYPE and a
+; trailing % print nothing, ! is the only newline, # CR
+; alone). The prompt is CVIT's too: main prints "* " with no
+; CRLF of its own, so after a direct TYPE 5 the prompt rides
+; the same line (5.0000* ), and a program that ends without
+; ! hands the prompt its line. TYPE 1,! is exactly what it
+; always was, TYPE ! is one blank line, !!!! is four, and
+; TYPE 1#,2 overprints. Errors keep Ruddy's door, not CVIT's
+; (CVIT's messages lead with CRLF; Ruddy's ?DIV0 and kin print
+; where they stand and end in CRLF) -- only TYPE was ruled. A comma
 ; between items prints one separator space, except before
 ; !/#/$ and after !/#/$, where a space would be noise; !/#/$
 ; need no comma before or after them, repeated and trailing
@@ -134,9 +155,10 @@ set_error:
 ; prints nothing itself, so its comma prints no space either,
 ; and a bare format line (TYPE %6.02) prints no blank line;
 ; the comma after a format is optional (DEC samples show both
-; TYPE %6.01,A and T %1.0 FSGN(2.78)). An unterminated string
-; is ? too, after the text it managed to print. M6.5: ';' ends
-; the statement with NO final CRLF (type_semi), and strings
+; TYPE %6.01,A and T %1.0 FSGN(2.78)). A bare TYPE, an empty
+; $ dump and a format-only line are all silent now. An
+; unterminated string is ? too, after the text it managed to
+; print. M6.5: ';' ends the statement (type_semi), and strings
 ; joined !/#/$ as adjacent items, no comma owed either side.
  do_type:
         mov si,buffer
@@ -233,17 +255,12 @@ set_error:
         mov al,' '
         call putc
         jmp type_next
- type_semi:                     ; M6.5: ; follows, so NO final
-        inc si                  ; CRLF -- T " ";I ... and the
-        mov [es:stmt_next],si   ; calendar's cells stay on the
-        ret                     ; line. End of line is unchanged.
- type_end:
-        cmp byte [es:type_bang],1
-        je te_ret               ; last item ! or $: already ended
-        mov si,crlf
-        call puts
- te_ret:
+ type_semi:                     ; M6.5: ; follows; hand the chain
+        inc si                  ; loop the rest of the line
+        mov [es:stmt_next],si
         ret
+ type_end:                      ; CVIT manners, ruled 2026-12-11:
+        ret                     ; no final CRLF. ! is the newline.
  type_error:
         call fp_report_error
         ret
@@ -286,9 +303,9 @@ set_error:
 ; in creation order, one line per entry: letter, (subscript)
 ; when the subscript is nonzero -- negatives included -- =,
 ; and the value in the retained format. X=1.0000, X(3)=9.0000,
-; X(-3)=99.0000. An empty pool prints nothing (the statement's
-; own final CRLF still lands); a nonempty one ends in CRLF, so
-; it counts as a ! for the final-CRLF rule. $ is an ordinary
+; X(-3)=99.0000. An empty pool prints nothing at all; a
+; nonempty one ends each entry, the last included, in CRLF,
+; so it counts as a ! for separator spaces. $ is an ordinary
 ; item, so TYPE "VARS",!,$ and TYPE $,9 both work; SI and the
 ; format state survive.
 type_dump:
@@ -3694,12 +3711,11 @@ puts:
 puts_done:
         ret
 
-banner:   db 'FOCAL/86 V0.5',0x0D,0x0A,0
+banner:   db 'FOCAL/86 V1.0',0x0D,0x0A,0
 prompt:   db '* ',0
 crlf:     db 0x0D,0x0A,0
 fraction: db '.0000',0
 ask_prompt: db '? ',0
-ok_msg:   db 0x0D,0x0A,0
 err_msg:  db '?',0x0D,0x0A,0
 divzero_msg: db '?DIV0',0x0D,0x0A,0
 ovf_msg:  db '?OVF',0x0D,0x0A,0
