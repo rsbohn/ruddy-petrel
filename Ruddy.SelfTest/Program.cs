@@ -222,7 +222,13 @@ if (args.Length > 1)
         string outp = Eval("TYPE " + expr);
         int nl = outp.IndexOf((char)10);
         if (nl >= 0) outp = outp.Substring(nl + 1); // skip the echoed input line
-        var match = System.Text.RegularExpressions.Regex.Match(outp, @"-?\d+\.\d{4}");
+        // Bare integers (Randall, 2026-12-11): an exactly integral
+        // legacy value has no point, so the fraction is optional.
+        // Checks below that once matched "5.0000" now match the
+        // captured bytes around the bare digit (CRLF, prompt, !),
+        // never the digit alone -- the echo contains digits too,
+        // and a negative check must still be able to fail.
+        var match = System.Text.RegularExpressions.Regex.Match(outp, @"-?\d+(\.\d{4})?");
         if (!match.Success) throw new InvalidOperationException($"no number in reply to {expr}: {outp}");
         return double.Parse(match.Value, System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -280,7 +286,7 @@ if (args.Length > 1)
     Eval("10 TYPE FSQT(-1)");
     Eval("20 TYPE 9");
     string goOut = Eval("GO");
-    Check(goOut.Contains("?DOM") && !goOut.Contains("9.0000"),
+    Check(goOut.Contains("?DOM") && !goOut.Contains("\r\n9"),
         "FOCAL ?DOM aborts a running program (line 20 never runs)");
 
     // --- M5.5: compatibility and regression battery ---
@@ -322,53 +328,50 @@ if (args.Length > 1)
     Check(Eval("TYPE 0.0000000001*0.0000000001*0.0000000001*0.0000000001")
         .Contains("?UNF"), "FOCAL 1e-40 prints ?UNF");
     // IF (statement form): execute the rest of the line when nonzero.
-    Check(Eval("IF (1), TYPE 5").Contains("5.0000"), "FOCAL IF (1) executes");
-    Check(!Eval("IF (0), TYPE 6").Contains("6.0000"), "FOCAL IF (0) skips");
-    Check(Eval("IF (-3), TYPE 8").Contains("8.0000"),
+    Check(Eval("IF (1), TYPE 5").Contains("\r\n5* "), "FOCAL IF (1) executes");
+    Check(!Eval("IF (0), TYPE 6").Contains("\r\n6"), "FOCAL IF (0) skips");
+    Check(Eval("IF (-3), TYPE 8").Contains("\r\n8* "),
         "FOCAL IF (-3) executes (nonzero)");
-    Check(!Eval("IF (2-2), TYPE 7").Contains("7.0000"),
+    Check(!Eval("IF (2-2), TYPE 7").Contains("\r\n7"),
         "FOCAL IF (2-2) skips");
     // FOR as a direct command: integer, fractional, and negative steps.
-    Check(Ordered(Eval("FOR I=1,1,3 TYPE I"), "1.0000", "2.0000", "3.0000"),
+    Check(Eval("FOR I=1,1,3 TYPE I").Contains("\r\n123* "),
         "FOCAL FOR I=1,1,3 runs the body per value");
-    Check(Ordered(Eval("FOR I=0.5,0.5,2 TYPE I"),
-        "0.5000", "1.0000", "1.5000", "2.0000"),
+    Check(Eval("FOR I=0.5,0.5,2 TYPE I").Contains("\r\n0.500011.50002* "),
         "FOCAL FOR with fractional bounds and step");
-    Check(Ordered(Eval("FOR I=3,-1,1 TYPE I"), "3.0000", "2.0000", "1.0000"),
+    Check(Eval("FOR I=3,-1,1 TYPE I").Contains("\r\n321* "),
         "FOCAL FOR with negative step");
     // Nested FOR: the inner loop must not clobber the outer loop's
     // variable, step, limit, or body (loop state is a stack).
-    Check(Ordered(Eval("FOR I=1,1,3 FOR J=1,1,2 TYPE I*10+J"),
-        "11.0000", "12.0000", "21.0000", "22.0000", "31.0000", "32.0000"),
+    Check(Eval("FOR I=1,1,3 FOR J=1,1,2 TYPE I*10+J").Contains("\r\n111221223132* "),
         "FOCAL nested FOR 3x2 runs all six pairs in order");
-    Check(Ordered(Eval("FOR I=1,1,2 FOR J=3,-1,2 TYPE J"),
-        "3.0000", "2.0000", "3.0000", "2.0000"),
+    Check(Eval("FOR I=1,1,2 FOR J=3,-1,2 TYPE J").Contains("\r\n3232* "),
         "FOCAL nested FOR with negative inner step repeats per outer value");
     Eval("SET C=0");
     Eval("FOR I=1,1,2 FOR J=1,1,2 FOR K=1,1,2 SET C=C+1");
     CheckFn("C", 8);
     // After nesting, depth is back to zero: a plain FOR still works.
-    Check(Ordered(Eval("FOR I=1,1,2 TYPE I"), "1.0000", "2.0000"),
+    Check(Eval("FOR I=1,1,2 TYPE I").Contains("\r\n12* "),
         "FOCAL plain FOR works after nested FOR (depth balanced)");
     // Nine levels deep exceeds the 8-frame stack: error, no hang,
     // and the stack unwinds so later loops still work.
     Check(Eval("FOR A=1,1,1 FOR B=1,1,1 FOR C=1,1,1 FOR D=1,1,1 FOR E=1,1,1 FOR F=1,1,1 FOR G=1,1,1 FOR H=1,1,1 FOR I=1,1,1 TYPE 1").Contains("?"),
         "FOCAL FOR nested 9 deep prints ? (stack cap is 8)");
-    Check(Ordered(Eval("FOR I=1,1,2 TYPE I"), "1.0000", "2.0000"),
+    Check(Eval("FOR I=1,1,2 TYPE I").Contains("\r\n12* "),
         "FOCAL plain FOR works after depth-overflow error");
     // Abbreviated commands and string TYPE, FOCAL style: the
     // first letter dispatches and handlers skip the whole word,
     // so any prefix of a command spelling works.
-    Check(Eval("T 5").Contains("5.0000"), "FOCAL T abbreviates TYPE");
+    Check(Eval("T 5").Contains("\r\n5* "), "FOCAL T abbreviates TYPE");
     Eval("S V=9");
     CheckFn("V", 9);
-    Check(Eval("I (1), T 5").Contains("5.0000"),
+    Check(Eval("I (1), T 5").Contains("\r\n5* "),
         "FOCAL abbreviated IF executes abbreviated TYPE");
-    Check(Ordered(Eval("F I=1,1,2 T I"), "1.0000", "2.0000"),
+    Check(Eval("F I=1,1,2 T I").Contains("\r\n12* "),
         "FOCAL abbreviated FOR with abbreviated TYPE body");
     Check(Eval("TYPE \"HELLO FOCAL 86\"").Contains("HELLO FOCAL 86"),
         "FOCAL TYPE prints a quoted string literally");
-    Check(Ordered(Eval("TYPE \"A=\",2+3,!"), "A=", "5.0000"),
+    Check(Eval("TYPE \"A=\",2+3,!").Contains("\r\nA= 5\r\n"),
         "FOCAL TYPE mixes string and expression items");
     // The classic one-liner, exactly as typed at a FOCAL prompt.
     Eval("ERASE");
@@ -381,7 +384,7 @@ if (args.Length > 1)
     Eval("1.20 TYPE 0,!");
     Eval("1.30 TYPE 7,!");
     string gAbbrev = Eval("GO");
-    Check(gAbbrev.Contains("7.0000") && !gAbbrev.Contains("0.0000"),
+    Check(gAbbrev.Contains("\r\n7\r\n") && !gAbbrev.Contains("\r\n0\r\n"),
         "FOCAL program: G 1.30 skips line 1.20");
     // ASK consumes the next input line.
     Feed("ASK B", "7.5");
@@ -394,7 +397,7 @@ if (args.Length > 1)
     Eval("1.28 QUIT");
     Eval("1.30 SET F=F*I");
     Eval("1.35 RETURN");
-    Check(Eval("GO").Contains("120.0000"),
+    Check(Eval("GO").Contains("\r\n120\r\n"),
         "FOCAL program: factorial 5! = 120 via FOR + DO 1.30");
     // DO as a direct command runs the line immediately.
     Eval("SET F=2");
@@ -410,7 +413,7 @@ if (args.Length > 1)
     Eval("1.40 QUIT");
     Eval("2.10 FOR J=1,1,2 SET C=C+1");
     Eval("2.20 RETURN");
-    Check(Eval("GO").Contains("6.0000"),
+    Check(Eval("GO").Contains("\r\n6\r\n"),
         "FOCAL program: FOR + DO group containing FOR counts 3x2 = 6");
     // DO group: DO 2 runs all of group 2, then returns.
     Eval("ERASE");
@@ -419,7 +422,7 @@ if (args.Length > 1)
     Eval("1.30 QUIT");
     Eval("2.10 TYPE 1,!");
     Eval("2.20 TYPE 2,!");
-    Check(Ordered(Eval("GO"), "1.0000", "2.0000", "9.0000"),
+    Check(Ordered(Eval("GO"), "\r\n1\r\n", "2\r\n", "9\r\n"),
         "FOCAL program: DO 2 runs group 2 and returns");
     // WRITE prints group.step keys (2.5 stored, listed as 2.05).
     Eval("2.5 TYPE 5,!");
@@ -444,7 +447,7 @@ if (args.Length > 1)
     Eval("1.20 TYPE 0,!");
     Eval("1.30 TYPE 7,!");
     string goGo = Eval("GO");
-    Check(goGo.Contains("7.0000") && !goGo.Contains("0.0000"),
+    Check(goGo.Contains("\r\n7\r\n") && !goGo.Contains("\r\n0\r\n"),
         "FOCAL program: GO 1.30 skips line 1.20");
     // GOTO (the full spelling) must land on its target too. It
     // once parsed from buffer+2 regardless, reading "TO 1.30" as
@@ -455,7 +458,7 @@ if (args.Length > 1)
     Eval("1.20 TYPE 0,!");
     Eval("1.30 TYPE 7,!");
     string goGoto = Eval("GO");
-    Check(goGoto.Contains("7.0000") && !goGoto.Contains("0.0000"),
+    Check(goGoto.Contains("\r\n7\r\n") && !goGoto.Contains("\r\n0\r\n"),
         "FOCAL program: GOTO 1.30 skips line 1.20");
     // IF (e), GOTO loop counts down to zero.
     Eval("ERASE");
@@ -465,7 +468,7 @@ if (args.Length > 1)
     Eval("1.40 SET L=L-1");
     Eval("1.50 IF (L), GOTO 1.30");
     Eval("1.60 TYPE X,!");
-    Check(Eval("GO").Contains("3.0000"),
+    Check(Eval("GO").Contains("\r\n3\r\n"),
         "FOCAL program: IF/GOTO loop runs 3 times");
     // The same countdown loop wrapped around a DO group.
     Eval("ERASE");
@@ -476,7 +479,7 @@ if (args.Length > 1)
     Eval("1.50 IF (L), GOTO 1.30");
     Eval("1.60 TYPE X,!");
     Eval("2.10 SET X=X+1");
-    Check(Eval("GO").Contains("3.0000"),
+    Check(Eval("GO").Contains("\r\n3\r\n"),
         "FOCAL program: DO + IF/GOTO loop runs 3 times");
     // 48-line program: probes the parked scratch/program overlap
     // (line_temp and friends sat at 0x1B00, inside program records 41+,
@@ -494,7 +497,7 @@ if (args.Length > 1)
     Check(w48.Contains("1.48 TYPE 48"),
         "FOCAL 48-line program: line 1.48 stored");
     string go48 = Eval("GO");
-    Check(go48.Contains("1111110.0000") && go48.Contains("48.0000"),
+    Check(go48.Contains("40411111110434445464748* "),
         "FOCAL 48-line program runs end to end");
 
     // --- V0.5 LIBRARY SAVE / LOAD battery (rulings, Randall
@@ -521,7 +524,7 @@ if (args.Length > 1)
     string listing = Eval("WRITE");
     Check(listing.Contains("1.10 SET A=1") && listing.Contains("27.10 RETURN"),
         "V0.5 round trip restores the program");
-    Check(Eval("DO 1").Contains("1.0000"),
+    Check(Eval("DO 1").Contains("\r\n1\r\n"),
         "V0.5 loaded program runs (DO 1)");
     m.Ptr.Detach();
 
@@ -637,7 +640,7 @@ if (args.Length > 1)
     for (int i = 1; i <= 99; i++) Eval($"1.{i:00} SET N=N+1");
     Eval("2.01 SET N=N+1");
     Eval("2.02 TYPE N,!");
-    Check(Eval("GO").Contains("100.0000"),
+    Check(Eval("GO").Contains("\r\n100\r\n"),
         "M6.1 101-line program runs end to end");
     var ptp3 = new MemoryStream();
     m.Ptp.Attach("big.foc", ptp3);
@@ -650,7 +653,7 @@ if (args.Length > 1)
         "M6.1 LOAD reports 101 lines");
     m.Ptr.Detach();
     Eval("SET N=0");
-    Check(Eval("GO").Contains("100.0000"),
+    Check(Eval("GO").Contains("\r\n100\r\n"),
         "M6.1 round-tripped 101-line program runs");
 
     // Pool full is ?VAR, last because it fills the pool: the
@@ -771,7 +774,7 @@ if (args.Length > 1)
     Eval("1.20 TYPE 0^-1,!");
     Eval("1.30 TYPE 99,!");
     string abortRun = Eval("GO");
-    Check(abortRun.Contains("?DIV0") && !abortRun.Contains("99.0000"),
+    Check(abortRun.Contains("?DIV0") && !abortRun.Contains("\r\n99\r\n"),
         "M6.2 power error aborts a running program");
     // Unknown F-names: M6.2 pinned the old behaviour (variable
     // F, rest unread); M6.4 ruled that a silent wrong answer, so
@@ -790,7 +793,7 @@ if (args.Length > 1)
     Eval("1.20 SET S=0");
     Eval("1.30 FOR I=1,1,5 SET S=S+X(I)");
     Eval("1.40 TYPE S,!");
-    Check(Eval("GO").Contains("225.0000"), "M6.2 cubes table sums to 225");
+    Check(Eval("GO").Contains("\r\n225\r\n"), "M6.2 cubes table sums to 225");
 
     // Dice from a cold start: FITR(FRAN()*6)+1 ten times is a
     // known sequence (2 6 3 1 6 6 5 6 4 5), so the program's
@@ -802,7 +805,7 @@ if (args.Length > 1)
     Eval("1.10 SET S=0");
     Eval("1.20 FOR I=1,1,10 SET S=S+FITR(FRAN()*6)+1");
     Eval("1.30 TYPE S,!");
-    Check(Eval("GO").Contains("44.0000"), "M6.2 cold-start dice: ten rolls sum to 44");
+    Check(Eval("GO").Contains("\r\n44\r\n"), "M6.2 cold-start dice: ten rolls sum to 44");
     // --- M6.3: COMMENT, richer ASK, DEC TYPE % format.
     // MODIFY is out by Randall's ruling (docs/focal-completion.md).
     string FeedOut(params string[] lines)
@@ -812,7 +815,7 @@ if (args.Length > 1)
     }
     // The bug M6.3 smoked out: print_number clobbered SI, so a
     // number first in a TYPE list lost the rest of the line.
-    Check(Eval("TYPE 1,2,3").Contains("\r\n1.0000 2.0000 3.0000* "),
+    Check(Eval("TYPE 1,2,3").Contains("\r\n1 2 3* "),
         "M6.3 TYPE list with a number first prints every item");
     Check(!Eval("COMMENT HELLO THERE").Contains("?"), "M6.3 COMMENT direct is silent");
     Check(!Eval("C SHORTHAND").Contains("?"), "M6.3 C abbreviation works");
@@ -824,7 +827,7 @@ if (args.Length > 1)
     Eval("1.50 QUIT");
     Eval("2.10 C IN GROUP");
     Eval("2.20 TYPE 2,!");
-    Check(Ordered(Eval("GO"), "2.0000", "9.0000"),
+    Check(Ordered(Eval("GO"), "\r\n2\r\n", "9\r\n"),
         "M6.3 comments in FOR body and DO group do not break flow");
     Check(Eval("WRITE").Contains("1.10 COMMENT TABLE OF NOTHING"),
         "M6.3 comment text survives WRITE");
@@ -854,7 +857,7 @@ if (args.Length > 1)
     Eval("1.10 ASK X");
     Eval("1.20 TYPE 99,!");
     string askAbort = FeedOut("GO", "1/0");
-    Check(askAbort.Contains("?DIV0") && !askAbort.Contains("99.0000"),
+    Check(askAbort.Contains("?DIV0") && !askAbort.Contains("\r\n99\r\n"),
         "M6.3 ASK expression error aborts the program");
     Check(Eval("TYPE %8.04,3.5").Contains("\r\n    3.5000* "),
         "M6.3 %8.04 pads four left, four right");
@@ -926,9 +929,9 @@ if (args.Length > 1)
     Eval("SET X(3)=9");
     Eval("SET X(-3)=99");
     Eval("SET A=2.5");
-    Check(Out("TYPE $") == "X=1.0000\r\nX(3)=9.0000\r\nX(-3)=99.0000\r\nA=2.5000\r\n* ",
+    Check(Out("TYPE $") == "X=1\r\nX(3)=9\r\nX(-3)=99\r\nA=2.5000\r\n* ",
         "M6.4 TYPE $ dumps the pool in creation order, negative subscript and all");
-    Check(Out("TYPE $,7").EndsWith("A=2.5000\r\n7.0000* "),
+    Check(Out("TYPE $,7").EndsWith("A=2.5000\r\n7* "),
         "M6.4 $ is an ordinary TYPE item");
     Check(Out("TYPE %6.02,$").Contains("X=    1.00\r\n"),
         "M6.4 TYPE $ values use the retained % format");
@@ -956,13 +959,13 @@ if (args.Length > 1)
         "M6.4 huge E exponent is ?OVF, no hang, no wrap");
     Check(Out("TYPE 1E-999").Contains("?UNF"), "M6.4 1E-999 is ?UNF");
     // ! and # as items, byte-exact; the old ,! unchanged.
-    Check(Out("TYPE 1,!") == "1.0000\r\n* ", "M6.4 TYPE 1,! byte-for-byte what it always was");
+    Check(Out("TYPE 1,!") == "1\r\n* ", "M6.4 TYPE 1,! (bare integer since 2026-12-11; the ,! bytes themselves unchanged)");
     Check(Out("TYPE !") == "\r\n* ", "M6.4 TYPE ! is one blank line");
     Check(Out("TYPE !!!!") == "\r\n\r\n\r\n\r\n* ", "M6.4 !!!! is four");
-    Check(Out("TYPE 1!,2") == "1.0000\r\n2.0000* ", "M6.4 TYPE 1!,2 keeps the 2");
-    Check(Out("TYPE 1#,2") == "1.0000\r2.0000* ", "M6.4 # is CR alone, overprint");
+    Check(Out("TYPE 1!,2") == "1\r\n2* ", "M6.4 TYPE 1!,2 keeps the 2");
+    Check(Out("TYPE 1#,2") == "1\r2* ", "M6.4 # is CR alone, overprint");
     Check(Out("TYPE \"A\",!,\"B\"") == "A\r\nB* ", "M6.4 ! between strings");
-    Check(Out("FOR I=1,3;TYPE I,!") == "1.0000\r\n2.0000\r\n3.0000\r\n* ",
+    Check(Out("FOR I=1,3;TYPE I,!") == "1\r\n2\r\n3\r\n* ",
         "M6.4 FOR semicolon body, ,! inside it");
     // Brackets: matched, nested, mixed; mismatched is ?.
     CheckFn("[1+2]*<3+1>", 12);
@@ -981,7 +984,7 @@ if (args.Length > 1)
 
     // Semicolons: FOR's body separator only. Everywhere else the
     // rest of the line is ?, never dropped, and nothing stores.
-    Check(Ordered(Eval("FOR I=1,1,3; TYPE I"), "1.0000", "2.0000", "3.0000"),
+    Check(Eval("FOR I=1,1,3; TYPE I").Contains("\r\n123* "),
         "M6.4 FOR three args, semicolon and space");
     Eval("SET C=0");
     Eval("FOR I=1,2;FOR J=1,2;SET C=C+1");
@@ -989,10 +992,10 @@ if (args.Length > 1)
     Eval("SET A=41");
     // M6.5 updated the next two: full semicolons are built, so
     // what M6.4 pinned as loud ? is now the language working.
-    Check(Out("SET A=1;TYPE A") == "1.0000* ",
+    Check(Out("SET A=1;TYPE A") == "1* ",
         "M6.6 (was M6.4 ?, M6.5 CRLFs) SET A=1;TYPE A: SET silent, TYPE no final CRLF (rulings 2026-12-11)");
     CheckFn("A", 1);
-    Check(Ordered(Eval("FOR I=1,3;SET A=I;TYPE A"), "1.0000", "2.0000", "3.0000"),
+    Check(Eval("FOR I=1,3;SET A=I;TYPE A").Contains("\r\n123* "),
         "M6.5 (was M6.4 ?) a second ; in a FOR body is the body chain's");
     Check(Err("FOR I=1,3") && Err("FOR I=1,3;"), "M6.4 FOR with no body is ?");
     // DEC three-way IF was distinguishable by the missing comma
@@ -1041,15 +1044,15 @@ if (args.Length > 1)
     Eval("1.20 SET A=1 XYZ"); // M6.5: was SET A=1;TYPE 2, which is legal now
     Eval("1.30 TYPE 99,!");
     string synAbort = Eval("GO");
-    Check(synAbort.Contains("?") && !synAbort.Contains("99.0000"),
+    Check(synAbort.Contains("?") && !synAbort.Contains("\r\n99\r\n"),
         "M6.4 syntax ? aborts a running program");
     Eval("1.20 XYZ");
     string unkAbort = Eval("GO");
-    Check(unkAbort.Contains("?") && !unkAbort.Contains("99.0000"),
+    Check(unkAbort.Contains("?") && !unkAbort.Contains("\r\n99\r\n"),
         "M6.4 unknown command aborts a running program");
     Eval("1.20 TYPE FZZZ(2),!");
     string funAbort = Eval("GO");
-    Check(funAbort.Contains("?FUN") && !funAbort.Contains("99.0000"),
+    Check(funAbort.Contains("?FUN") && !funAbort.Contains("\r\n99\r\n"),
         "M6.4 ?FUN aborts a running program");
     // A bad line number on tape stops the LOAD (it used to index
     // the seen-bitmap into other RAM).
@@ -1067,21 +1070,21 @@ if (args.Length > 1)
     Eval("1.40 TYPE %8.02,S,!");
     Eval("1.50 TYPE %0,$");
     string citizen = Eval("GO");
-    Check(citizen.Contains("210.00") && citizen.Contains("S=210.0000") && citizen.Contains("X(4)=75.0000"),
+    Check(citizen.Contains("210.00") && citizen.Contains("S=210\r\n") && citizen.Contains("X(4)=75\r\n"),
         "M6.4 E literals + brackets + FOR ; + % + $ in one program");
 
-    Check(Out("TYPE 1,,2,") == "1.0000 2.0000* ",
+    Check(Out("TYPE 1,,2,") == "1 2* ",
         "M6.4 repeated/trailing TYPE commas eaten, CVIT manners");
     Check(!Err("COMMENT SEMICOLONS; AND [BRACKETS) ARE FINE HERE"),
         "M6.4 COMMENT still owns its whole line");
-    Check(Ordered(Eval("IF (1),FOR I=1,2;TYPE I"), "1.0000", "2.0000"),
+    Check(Eval("IF (1),FOR I=1,2;TYPE I").Contains("\r\n12* "),
         "M6.4 FOR ; body inside an IF body");
     Eval("ERASE");
     Eval("255.99 TYPE 1,!");
     Eval("0.10 TYPE 2,!");
     Check(Eval("WRITE").Contains("255.99") && Eval("WRITE 0.10").Contains("0.10"),
         "M6.4 group 255 and 0.10 are in shape");
-    Check(Out("TYPE 1E30/1E28").Contains("100.0000"), "M6.4 E literals at range");
+    Check(Out("TYPE 1E30/1E28") == "100* ", "M6.4 E literals at range");
     // --- M6.5: full semicolons + DEC three-way IF, calendar as
     // the acceptance probe. Precedent is CVIT (biscvit) unless a
     // check says otherwise; decisions in docs/focal-completion.md.
@@ -1094,11 +1097,11 @@ if (args.Length > 1)
         return n;
     }
     Eval("ERASE"); Eval("TYPE %0");
-    Check(Out("TYPE 1;TYPE 2;TYPE 3") == "1.00002.00003.0000* ",
+    Check(Out("TYPE 1;TYPE 2;TYPE 3") == "123* ",
         "M6.6 (M6.5 chain, CVIT manners) TYPE prints no final CRLF, ; or end of line alike; the prompt rides");
-    Check(Out(";; TYPE 4 ; ;") == "4.0000* ",
+    Check(Out(";; TYPE 4 ; ;") == "4* ",
         "M6.5 empty statements are free: leading ;;, trailing ;, spaces (CVIT)");
-    Check(Out("TYPE \"A;B\";TYPE 5") == "A;B5.0000* ",
+    Check(Out("TYPE \"A;B\";TYPE 5") == "A;B5* ",
         "M6.5 a semicolon inside a string is literal");
     Check(Err("SET A=1 TYPE A") && Err("TYPE 1 2;TYPE 3") && Err("SET A=1;2"),
         "M6.5 no implicit separation: M6.4 garbage is still ? inside a chain");
@@ -1110,47 +1113,47 @@ if (args.Length > 1)
     Eval("1.20 COMMENT HARMLESS;ERASE");
     Eval("1.30 TYPE 7,!");
     string chainRun = Eval("GO");
-    Check(Ordered(chainRun, "6.0000", "7.0000") && Eval("WRITE").Contains("1.30"),
+    Check(Ordered(chainRun, "\r\n6\r\n", "7\r\n") && Eval("WRITE").Contains("1.30"),
         "M6.5 stored chain runs; COMMENT owns its semicolons (the ;ERASE hazard, exact shape)");
-    Check(FeedOut("ASK \"N \"N;TYPE N*2", "21").Contains("42.0000"),
+    Check(FeedOut("ASK \"N \"N;TYPE N*2", "21").Contains("\r\n42* "),
         "M6.5 ASK in a chain, remainder handed back from ask_line");
     string strictAns = FeedOut("ASK N;TYPE 9", "7;8");
-    Check(strictAns.Contains("?") && !strictAns.Contains("9.0000"),
+    Check(strictAns.Contains("?") && !strictAns.Contains("9* "),
         "M6.5 an ASK answer is still one expression, whole line: 7;8 is ?");
     Check(Out("TYPE %6.02;TYPE 3.5") == "    3.50* ",
         "M6.5 bare % format in a chain: retained, no blank line");
     Eval("TYPE %0"); Eval("SET Y=2026"); Eval("SET D=26");
-    Check(Out("TYPE \" \"D\", \"Y!") == " 26.0000, 2026.0000\r\n* ",
+    Check(Out("TYPE \" \"D\", \"Y!") == " 26, 2026\r\n* ",
         "M6.5 TYPE adjacency: strings against variables, the calendar's T \" \"D\", \"Y!");
-    Check(Ordered(Out("WRITE;TYPE 8"), "1.10", "8.0000"),
+    Check(Ordered(Out("WRITE;TYPE 8"), "1.10", "\r\n8* "),
         "M6.5 WRITE is a proper chain statement, not CVIT's silent eat");
-    Check(Out("ERASE 1;TYPE 8").Contains("8.0000") && !Eval("WRITE").Contains("1.10"),
+    Check(Out("ERASE 1;TYPE 8").Contains("8* ") && !Eval("WRITE").Contains("1.10"),
         "M6.5 ERASE chains too");
     m.Ptr.Detach(); m.Ptp.Detach();
     string unmL = Out("LIBRARY LOAD;TYPE 8");
     string unmS = Out("LIBRARY SAVE;TYPE 8");
-    Check(unmL.Contains("?") && !unmL.Contains("8.0000") && unmS.Contains("?") && !unmS.Contains("8.0000"),
+    Check(unmL.Contains("?") && !unmL.Contains("8* ") && unmS.Contains("?") && !unmS.Contains("8* "),
         "M6.5 unmounted LIBRARY ? aborts the chain (it used to carry on)");
     m.Ptr.Attach("t.foc", System.Text.Encoding.ASCII.GetBytes("1.10 TYPE 3,!\r\n"));
-    Check(Ordered(Out("LIBRARY LOAD;TYPE 8"), "1 LINES LOADED", "8.0000"),
+    Check(Ordered(Out("LIBRARY LOAD;TYPE 8"), "1 LINES LOADED\r\n8* "),
         "M6.5 LOAD chains: remainder parked while tape lines own the buffer");
     m.Ptr.Detach();
     m.Ptr.Attach("bad.foc", System.Text.Encoding.ASCII.GetBytes("9999.10 SET A=1\r\n"));
     string badChain = Out("LIBRARY LOAD;TYPE 8");
-    Check(badChain.Contains("?") && !badChain.Contains("8.0000"),
+    Check(badChain.Contains("?") && !badChain.Contains("8* "),
         "M6.5 a bad tape line aborts the LOAD chain too, not just the LOAD");
     m.Ptr.Detach();
     var saveMs = new MemoryStream(); m.Ptp.Attach("t.foc", saveMs);
-    Check(Ordered(Out("LIBRARY SAVE;TYPE 8"), "1 LINES SAVED", "8.0000"),
+    Check(Ordered(Out("LIBRARY SAVE;TYPE 8"), "1 LINES SAVED\r\n8* "),
         "M6.5 SAVE chains");
     // WRITE and SAVE inside a program give current_line back
     // (M6.4 residual; without the fix line 1.20 never runs).
     Eval("ERASE");
     Eval("1.10 WRITE"); Eval("1.20 TYPE 9,!"); Eval("2.10 TYPE 0,!");
-    Check(Ordered(Eval("GO"), "9.0000", "0.0000"),
+    Check(Ordered(Eval("GO"), "\r\n9\r\n", "0\r\n"),
         "M6.5 WRITE inside a program preserves current_line");
     Eval("1.10 LIBRARY SAVE");
-    Check(Ordered(Eval("GO"), "LINES SAVED", "9.0000", "0.0000"),
+    Check(Ordered(Eval("GO"), "LINES SAVED", "\r\n9\r\n", "0\r\n"),
         "M6.5 LIBRARY SAVE inside a program preserves current_line");
     m.Ptp.Detach();
 
@@ -1158,26 +1161,25 @@ if (args.Length > 1)
     Eval("ERASE");
     Eval("2.10 TYPE 1,!"); Eval("2.20 TYPE 2,!"); Eval("2.30 TYPE 3,!");
     string doLine = Out("DO 2.20;TYPE 8");
-    Check(doLine.Contains("2.0000") && doLine.Contains("8.0000")
-        && !doLine.Contains("1.0000") && !doLine.Contains("3.0000"),
+    Check(doLine == "2\r\n8* ",
         "M6.5 DO line is EXACTLY that line (was: that line and everything after), chain continues");
-    Check(Out("DO 2.25;TYPE 8").Contains("8.0000") && Out("DO 9;TYPE 8").Contains("8.0000"),
+    Check(Out("DO 2.25;TYPE 8") == "8* " && Out("DO 9;TYPE 8") == "8* ",
         "M6.5 DO of a missing line or group is a quiet no-op");
     Eval("ERASE");
     Eval("2.10 DO 3.10;TYPE 2,!"); Eval("3.10 TYPE 1,!");
-    Check(Ordered(Out("DO 2.10;TYPE 3"), "1.0000", "2.0000", "3.0000"),
+    Check(Out("DO 2.10;TYPE 3") == "1\r\n2\r\n3* ",
         "M6.5 nested DO remainders: each depth parks its own");
     Eval("2.10 QUIT");
-    Check(!Out("DO 2.10;TYPE 8").Contains("8.0000"),
+    Check(!Out("DO 2.10;TYPE 8").Contains("8* "),
         "M6.5 QUIT inside a DO stops the outer chain");
     Eval("2.10 RETURN;TYPE 0,!");
     string retRem = Out("DO 2.10;TYPE 8");
-    Check(retRem.Contains("8.0000") && !retRem.Contains("0.0000"),
+    Check(retRem == "8* ",
         "M6.5 RETURN's own remainder is unreachable; the caller's chain runs");
     Eval("ERASE");
     Eval("2.10 GO 2.30"); Eval("2.20 TYPE 0,!"); Eval("2.30 TYPE 3,!");
     string doPast = Out("DO 2.10;TYPE 8");
-    Check(doPast.Contains("8.0000") && !doPast.Contains("3.0000") && !doPast.Contains("0.0000"),
+    Check(doPast == "8* ",
         "M6.5 a jump past a DO line's key ends the DO (CVIT one-sided HI)");
     Eval("ERASE"); Eval("SET A=0");
     Eval("2.10 SET A=A+1"); Eval("2.20 I (A-3) 2.10;R");
@@ -1190,52 +1192,52 @@ if (args.Length > 1)
     Eval("7.02 I (2-M) 7.03;T \"FEB\";R");
     Eval("7.03 T \"MAR\"");
     string grpIf = Eval("GO");
-    Check(grpIf.Contains("FEB") && grpIf.Contains("9.0000") && !grpIf.Contains("JAN") && !grpIf.Contains("MAR"),
+    Check(grpIf.Contains("FEB") && grpIf.Contains("FEB9\r\n") && !grpIf.Contains("JAN") && !grpIf.Contains("MAR"),
         "M6.5 three-way IF inside a DO group, RETURN in a chain, caller continues");
 
     // GO and flow.
     Eval("ERASE");
     Eval("1.10 TYPE 0,!"); Eval("1.20 TYPE 7,!");
     string goDirect = Out("GO 1.20");
-    Check(goDirect.Contains("7.0000") && !goDirect.Contains("0.0000"),
+    Check(goDirect == "7\r\n* ",
         "M6.5 direct GO line RUNS the program (M6.4 residual, CVIT manners)");
-    Check(Out("GO 1.15").Contains("7.0000") && !Err("GO 99.99"),
+    Check(Out("GO 1.15") == "7\r\n* " && !Err("GO 99.99"),
         "M6.5 GO to a missing line falls to the next; G 99.99 exits quietly");
     Eval("1.10 GO 1.30;TYPE 0,!"); Eval("1.30 TYPE 7,!"); Eval("1.20 TYPE 0,!");
     string goRem = Eval("GO");
-    Check(goRem.Contains("7.0000") && !goRem.Contains("0.0000"),
+    Check(goRem.Contains("\r\n7\r\n") && !goRem.Contains("\r\n0\r\n"),
         "M6.5 GO's ; remainder is unreachable");
-    Check(!Out("QUIT;TYPE 8").Contains("8.0000"),
+    Check(!Out("QUIT;TYPE 8").Contains("8* "),
         "M6.5 QUIT's remainder is unreachable");
     Eval("ERASE");
     Eval("1.10 FOR I=1,9;TYPE I,!;GO 1.30");
     Eval("1.20 TYPE 0,!"); Eval("1.30 TYPE 7,!");
     string forGo = Eval("GO");
-    Check(Ordered(forGo, "1.0000", "7.0000") && !forGo.Contains("2.0000") && !forGo.Contains("0.0000"),
+    Check(forGo.Contains("\r\n1\r\n7\r\n* "),
         "M6.5 GO in a FOR body abandons the loop at once");
     Eval("ERASE");
     Eval("1.10 DO 2;TYPE 9,!"); Eval("1.20 QUIT");
     Eval("2.10 FOR I=1,9;TYPE I,!;RETURN");
     string forRet = Eval("GO");
-    Check(Ordered(forRet, "1.0000", "9.0000") && !forRet.Contains("2.0000"),
+    Check(forRet.Contains("\r\n1\r\n9\r\n* "),
         "M6.5 RETURN in a FOR body abandons loop and group together");
 
     // FOR: pre-test zero-trip (CVIT/DEC), body a full chain.
     Eval("ERASE");
-    Check(Ordered(Eval("FOR I=1,3;SET A=I*10;TYPE A,!"), "10.0000", "20.0000", "30.0000"),
+    Check(Eval("FOR I=1,3;SET A=I*10;TYPE A,!").Contains("\r\n10\r\n20\r\n30\r\n* "),
         "M6.5 FOR body is a multi-statement chain");
     Eval("SET C=0"); Eval("SET D=0");
     Eval("FOR I=1,2;FOR J=1,2;SET C=C+1;SET D=D+1");
     CheckFn("C+D", 8); // nested FOR eats the rest, chain and all
     Eval("SET I=99");
-    Check(!Out("FOR I=1,0;TYPE 8").Contains("8.0000"),
+    Check(!Out("FOR I=1,0;TYPE 8").Contains("8* "),
         "M6.5 zero-trip FOR: FOR I=1,0 runs no body (November 2026 needs it)");
     CheckFn("I", 1); // left at its start
-    Check(!Out("FOR I=1,-1,3;TYPE 8").Contains("8.0000"),
+    Check(!Out("FOR I=1,-1,3;TYPE 8").Contains("8* "),
         "M6.5 zero-trip with a negative step too");
     Eval("FOR I=1,3;SET A=I");
     CheckFn("I", 4); // normal exit: first value past the limit
-    Check(Count(Out("FOR I=1,1,1;TYPE I,!"), "1.0000") == 1,
+    Check(Count(Out("FOR I=1,1,1;TYPE I,!"), "1\r\n") == 1,
         "M6.5 FOR I=1,1,1 still runs exactly once");
     Eval("SET C=0");
     Eval("FOR I=1,0,3;SET C=C+1;SET I=I+1");
@@ -1244,12 +1246,12 @@ if (args.Length > 1)
         "M6.5 an error in a FOR body abandons the loop, once");
 
     // IF, legacy nonzero form beside the new one.
-    Check(Out("IF (1),TYPE 1;TYPE 2") == "1.00002.0000* ",
+    Check(Out("IF (1),TYPE 1;TYPE 2") == "12* ",
         "M6.5 nonzero IF body is the rest of the line, a full chain");
     Check(Out("IF (0),TYPE 1;TYPE 2") == "* ",
         "M6.5 false IF skips the whole rest of the line");
     Eval("SET X=1");
-    Check(Out("IF X,TYPE 5").Contains("5.0000"),
+    Check(Out("IF X,TYPE 5") == "5* ",
         "M6.5 IF X,TYPE 5: parentheses not required, legacy shape intact");
 
     // Three-way IF.
@@ -1262,36 +1264,35 @@ if (args.Length > 1)
     Eval("SET X=-5"); string ifNeg = Eval("GO");
     Eval("SET X=0"); string ifZero = Eval("GO");
     Eval("SET X=5"); string ifPos = Eval("GO");
-    Check(ifNeg.Contains("1.0000") && ifZero.Contains("2.0000") && ifPos.Contains("3.0000")
-        && !ifNeg.Contains("0.0000") && !ifZero.Contains("0.0000") && !ifPos.Contains("0.0000"),
+    Check(ifNeg.Contains("\r\n1\r\n* ") && ifZero.Contains("\r\n2\r\n* ") && ifPos.Contains("\r\n3\r\n* "),
         "M6.5 three-way IF: negative, zero, positive each take their line");
     Eval("1.10 I (X) 1.20,1.30;TYPE 8,!;QUIT");
     Eval("SET X=5");
-    Check(Eval("GO").Contains("8.0000"),
+    Check(Eval("GO").Contains("\r\n8\r\n"),
         "M6.5 fewer targets: a positive with no third falls through to the chain");
     Eval("1.10 I (X) ,,1.40;TYPE 8,!;QUIT");
     string blankLead = Eval("GO");
     Eval("SET X=-5"); string blankFall = Eval("GO");
-    Check(blankLead.Contains("3.0000") && blankFall.Contains("8.0000"),
+    Check(blankLead.Contains("\r\n3\r\n") && blankFall.Contains("\r\n8\r\n"),
         "M6.5 blank leading targets ,,1.40, and a selected blank falls through");
     Eval("1.10 I (X) 0,1.30,;TYPE 8,!;QUIT");
     string zeroTgt = Eval("GO");
     Eval("SET X=0"); string zeroSel = Eval("GO");
-    Check(zeroTgt.Contains("8.0000") && zeroSel.Contains("2.0000"),
+    Check(zeroTgt.Contains("\r\n8\r\n") && zeroSel.Contains("\r\n2\r\n"),
         "M6.5 0 is a blank target; a trailing comma is fine");
     Eval("1.10 I (1) ,,2"); Eval("2.10 TYPE 7,!;QUIT"); Eval("2.20 TYPE 0,!");
-    Check(Eval("GO").Contains("7.0000"),
+    Check(Eval("GO").Contains("\r\n7\r\n"),
         "M6.5 group target lands on the group's first line");
     Eval("1.10 I (1) ,,1.35;TYPE 0,!");
     string ifMiss = Eval("GO");
-    Check(ifMiss.Contains("3.0000") && !ifMiss.Contains("0.0000"),
+    Check(ifMiss.Contains("\r\n3\r\n") && !ifMiss.Contains("\r\n0\r\n"),
         "M6.5 missing target line falls to the next, quietly; taken remainder unreachable");
-    Check(Out("IF (1) ,,1.40").Contains("3.0000"),
+    Check(Out("IF (1) ,,1.40") == "3\r\n* ",
         "M6.5 a taken direct three-way IF runs the program");
-    Check(Out("IF (0) 1.20,,1.40;TYPE 8").Contains("8.0000"),
+    Check(Out("IF (0) 1.20,,1.40;TYPE 8") == "8* ",
         "M6.5 direct fall-through continues the chain");
     Eval("SET X=5");
-    Check(Out("IF X 1.20,,1.40").Contains("3.0000"),
+    Check(Out("IF X 1.20,,1.40") == "3\r\n* ",
         "M6.5 three-way without parentheses: IF X 1.20,,1.40");
     Check(Err("IF (1) 999.10,1.10,1.10") && Err("IF (1) 1.10,1.20,1.30,1.40")
         && Err("IF (1) 1.10 XYZ") && Err("IF (1);TYPE 5") && Err("IF (1)") && Err("IF (1) 1.123"),
@@ -1300,8 +1301,7 @@ if (args.Length > 1)
     Eval("1.10 FOR I=1,9;TYPE I,!;I (I-2) ,,1.30");
     Eval("1.20 TYPE 0,!"); Eval("1.30 TYPE 7,!");
     string forIf = Eval("GO");
-    Check(Ordered(forIf, "1.0000", "2.0000", "3.0000", "7.0000")
-        && !forIf.Contains("4.0000") && !forIf.Contains("0.0000"),
+    Check(forIf.Contains("\r\n1\r\n2\r\n3\r\n7\r\n* "),
         "M6.5 a taken three-way IF in a FOR body abandons the loop; blanks fall through it");
 
     Eval("ERASE"); Eval("SET A=0");
@@ -1312,28 +1312,30 @@ if (args.Length > 1)
     Eval("1.10 IF (1),GO 1.30;TYPE 0,!");
     Eval("1.20 TYPE 0,!"); Eval("1.30 TYPE 7,!");
     string ifGo = Eval("GO");
-    Check(ifGo.Contains("7.0000") && !ifGo.Contains("0.0000"),
+    Check(ifGo.Contains("\r\n7\r\n") && !ifGo.Contains("\r\n0\r\n"),
         "M6.5 flow out of a legacy IF body: the chain after GO never runs");
     Eval("ERASE");
     Eval("1.10 TYPE 0,!"); Eval("1.20 TYPE 7,!;QUIT");
     string forDirect = Out("FOR I=1,9;GO 1.20");
-    Check(forDirect.Contains("7.0000") && !forDirect.Contains("0.0000") && Count(forDirect, "7.0000") == 1,
+    Check(forDirect == "7\r\n* " && Count(forDirect, "7\r\n") == 1,
         "M6.5 GO in a direct FOR body runs the program once and abandons the loop");
     Eval("ERASE");
     Eval("2.10 ASK \"N \"N;TYPE N+1,!");
-    Check(Ordered(FeedOut("DO 2.10;TYPE 8", "41"), "42.0000", "8.0000"),
+    Check(FeedOut("DO 2.10;TYPE 8", "41").Contains("\r\n42\r\n8* "),
         "M6.5 ASK chain inside a DO, caller remainder intact after it");
 
     // The calendar, CVIT's fd/calendar.fo via tapes/calendar.foc:
     // one mechanical adaptation (55 one-digit-step targets gained
     // their zero; Ruddy reads 4.1 as step 1 by Randall's ruling,
-    // CVIT as 4.10), nothing else. Content is the test; the layout
-    // delta left is four decimals (day number 46350 prints
-    // 4.00006350.0000). M6.6, Randall's two rulings of 2026-12-11:
-    // SET went silent, then "TYPE goes CVIT manners" (no final
-    // CRLF) -- so 5.20's end-of-line pad space pads instead of
-    // breaking, and the whole grid holds, single digits, blank
-    // cells and the minus of -45 included. Pinned row by row.
+    // CVIT as 4.10), nothing else. M6.6, Randall's two rulings of
+    // 2026-12-11: SET went silent, then "TYPE goes CVIT manners"
+    // (no final CRLF) -- so 5.20's end-of-line pad space pads
+    // instead of breaking, and the whole grid holds. His third
+    // ruling that day, after the V1.0 commit -- "Bare integers
+    // in the language, CVIT style" -- took the last delta: the
+    // cells are the three characters the program always meant,
+    // and day number 46350 is 46350, not 4.00006350.0000.
+    // Pinned row by row, captured bytes.
     string FeedBig(params string[] lines)
     {
         int st = sb.Length;
@@ -1356,38 +1358,36 @@ if (args.Length > 1)
         "M6.5 calendar tape loads whole: 90 lines, splice header skipped");
     m.Ptr.Detach();
     string nov = FeedBig("GO", "1", "2026", "11", "0");
-    bool novDays = true;
-    for (int d = 1; d <= 30; d++) novDays &= nov.Contains($"{d}.0000");
-    Check(nov.Contains("NOVEMBER 2026.0000") && novDays && !nov.Contains("31.0000")
+    Check(nov.Contains("   NOVEMBER 2026\r\n") && nov.Contains(" 29 30\r\n") && !nov.Contains(" 31")
         && Count(nov, "   \r\n") == 0,
         "M6.5 calendar November 2026: 30 days, the 1st a Sunday, zero blank cells (zero-trip FOR)");
-    Check(nov.Contains("  1.0000  2.0000  3.0000  4.0000  5.0000  6.0000  7.0000\r\n")
-        && nov.Contains("  8.0000  9.0000 10.0000 11.0000 12.0000 13.0000 14.0000\r\n")
-        && nov.Contains(" 15.0000 16.0000 17.0000 18.0000 19.0000 20.0000 21.0000\r\n")
-        && nov.Contains(" 22.0000 23.0000 24.0000 25.0000 26.0000 27.0000 28.0000\r\n")
-        && nov.Contains(" 29.0000 30.0000\r\n") && nov.Contains("BYE"),
+    Check(nov.Contains("  1  2  3  4  5  6  7\r\n")
+        && nov.Contains("  8  9 10 11 12 13 14\r\n")
+        && nov.Contains(" 15 16 17 18 19 20 21\r\n")
+        && nov.Contains(" 22 23 24 25 26 27 28\r\n")
+        && nov.Contains(" 29 30\r\n") && nov.Contains("BYE"),
         "M6.6 calendar November, CVIT TYPE manners: the whole grid holds, single digits padded in row; 0 says BYE");
     string oct = FeedBig("GO", "1", "2026", "10", "0");
-    Check(oct.Contains("OCTOBER 2026.0000")
-        && oct.Contains("              1.0000  2.0000  3.0000\r\n")
-        && oct.Contains("  4.0000  5.0000  6.0000  7.0000  8.0000  9.0000 10.0000\r\n")
-        && oct.Contains(" 11.0000 12.0000 13.0000 14.0000 15.0000 16.0000 17.0000\r\n")
-        && oct.Contains(" 25.0000 26.0000 27.0000 28.0000 29.0000 30.0000 31.0000\r\n"),
+    Check(oct.Contains("   OCTOBER 2026\r\n")
+        && oct.Contains("              1  2  3\r\n")
+        && oct.Contains("  4  5  6  7  8  9 10\r\n")
+        && oct.Contains(" 11 12 13 14 15 16 17\r\n")
+        && oct.Contains(" 25 26 27 28 29 30 31\r\n"),
         "M6.6 calendar October 2026, CVIT manners: 31 days, the 1st a Thursday, four blank cells in the first row (14 spaces), every row holds");
     string date = FeedBig("GO", "3", "2026", "11", "26", "0");
-    Check(date.Contains("THURSDAY, NOVEMBER 26.0000, 2026.0000")
-        && date.Contains("DAY NUMBER 4.00006350.0000"),
-        "M6.5 calendar date: Thursday, November 26 2026, day number 46350 (4|6350, four decimals)");
+    Check(date.Contains("THURSDAY, NOVEMBER 26, 2026\r\n")
+        && date.Contains("DAY NUMBER 46350\r\n"),
+        "M6.5 calendar date: Thursday, November 26, 2026, day number 46350 whole (bare integers, 2026-12-11)");
     string diff = FeedBig("GO", "4", "2026", "10", "12", "2026", "11", "26", "0");
     string rev = FeedBig("GO", "4", "2026", "11", "26", "2026", "10", "12", "0");
-    Check(diff.Contains("DIFFERENCE 45.0000 DAYS") && rev.Contains("DIFFERENCE -45.0000 DAYS"),
+    Check(diff.Contains("DIFFERENCE 45 DAYS\r\n") && rev.Contains("DIFFERENCE -45 DAYS\r\n"),
         "M6.6 calendar between: 45 days, and -45 reversed with the minus in place (CVIT manners)");
     Check(FeedBig("GO", "3", "2026", "13", "0").Contains("?BAD DATE"),
         "M6.5 calendar refuses month 13 and returns to the menu");
     string year = FeedBig("GO", "2", "2026", "0");
     Check(Ordered(year, "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY",
             "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER")
-        && year.Contains("29.0000") && year.Contains("BYE"),
+        && year.Contains("   DECEMBER 2026\r\n") && year.Contains(" 27 28 29 30 31\r\n") && year.Contains("BYE"),
         "M6.5 calendar whole year: FOR M=1,12;D 10, twelve months in order");
 
     // --- M6.6: the finish (Randall, 2026-12-11: "SET goes
@@ -1416,24 +1416,24 @@ if (args.Length > 1)
     // deleted and no other byte moved (docs/focal-completion.md).
     // 28 checks moved, above. Errors keep Ruddy's door (no
     // leading CRLF; CVIT's messages lead with one) -- pinned.
-    Check(Out("TYPE 5") == "5.0000* ",
+    Check(Out("TYPE 5") == "5* ",
         "M6.6 direct TYPE 5: no final CRLF, the prompt rides the line (CVIT)");
-    Check(Out("TYPE 5!") == "5.0000\r\n* ",
+    Check(Out("TYPE 5!") == "5\r\n* ",
         "M6.6 TYPE 5! is the newline, asked for");
     Check(Out("TYPE") == "* " && Out("TYPE %6.02") == "* ",
         "M6.6 bare TYPE and a format-only line are silent (CVIT)");
     Eval("TYPE %0");
-    Check(Out("TYPE 1#") == "1.0000\r* ",
+    Check(Out("TYPE 1#") == "1\r* ",
         "M6.6 trailing # is CR alone, no CRLF after it");
-    Check(Out("TYPE 1,1/0") == "1.0000 ?DIV0\r\n* "
-        && Out("TYPE 1 2") == "1.0000?\r\n* ",
+    Check(Out("TYPE 1,1/0") == "1 ?DIV0\r\n* "
+        && Out("TYPE 1 2") == "1?\r\n* ",
         "M6.6 error mid-TYPE: partial output stands, ? where it fell, error ends in CRLF (Ruddy's door, not CVIT's leading CRLF)");
     Eval("ERASE");
     Eval("1.10 TYPE 1");
     Eval("1.20 TYPE 2");
     Eval("1.30 TYPE \" END\"");
     Eval("1.40 QUIT");
-    Check(Out("GO") == "1.00002.0000 END* ",
+    Check(Out("GO") == "12 END* ",
         "M6.6 stored TYPEs without ! continue the line across lines; QUIT hands the prompt the line");
 
     // Dullboy, the flock hello-world, bounded: five lines, not
@@ -1468,7 +1468,7 @@ if (args.Length > 1)
     Check(sieve.Contains("    2    3    5    7   11\r\n")
         && sieve.Contains("   13   17   19   23   29\r\n")
         && sieve.Contains("   31   37   41   43   47\r\n")
-        && sieve.Contains("PRIMES 15.0000\r\n"),
+        && sieve.Contains("PRIMES 15\r\n"),
         "M6.6 sieve to 50: 15 primes in %4.00 rows, grid holds");
 
     // Mandelbrot on the Forth battery's own ground
@@ -1532,9 +1532,61 @@ if (args.Length > 1)
     // (the calendar tape above is the large witness).
     Eval("ERASE");
     m.Ptr.Attach("old.foc", Encoding.ASCII.GetBytes("1.10 SET A=6*7\r\n1.20 TYPE A,!\r\n"));
-    Check(Eval("LIBRARY LOAD").Contains("2 LINES LOADED") && Eval("GO").Contains("42.0000\r\n"),
+    Check(Eval("LIBRARY LOAD").Contains("2 LINES LOADED") && Eval("GO").Contains("\r\n42\r\n"),
         "M6.6 a V0.5-format text tape still loads and runs");
     m.Ptr.Detach();
+
+    // --- Bare integers, CVIT style (Randall, 2026-12-11, third
+    // ruling of the day, after the V1.0 commit; banner stays
+    // V1.0, a bump is his call). Legacy TYPE (power-on / %0, $
+    // included) prints an EXACTLY integral packed value with no
+    // decimal point; non-integers keep four places exactly as
+    // before -- integers only, no trailing-zero trim, though
+    // CVIT's own fp_print trims (6 significant digits, automatic
+    // E outside a fixed range; flagged in the docs, not taken).
+    // %x.yz fields are untouched. Integral is decided on the
+    // unpacked mantissa/exponent, never an epsilon and never the
+    // rounded digits. Whole-transcript proof against edfbdb1:
+    // 32,521 -> 28,571 bytes, exactly 790 x ".0000" deleted and
+    // no other byte moved (the 9 remaining ".0000": three series
+    // non-integers, four echoed inputs, two %8.04 fields);
+    // sieve %4.00 rows and the Mandelbrot grid above are in that
+    // transcript unchanged. BOOT first: clean pool, cold FRAN.
+    m.ClearRam(); m.Cpu.Reset(); RunUntilPrompt();
+    Check(Out("TYPE FRAN(),FRAN(),!") == "0.3166 0.8757\r\n* ",
+        "bare: FRAN decimals keep four places, cold sequence intact");
+    Check(Out("TYPE 0,-0,30,2026,-45,46350,!") == "0 0 30 2026 -45 46350\r\n* ",
+        "bare: zero, -0 (no such packed value), and the calendar's numbers, no point");
+    Check(Out("TYPE 1/3,2.5,0.5,-2.5,1E-3,0.00004,-0.00004,!")
+            == "0.3333 2.5000 0.5000 -2.5000 0.0010 0.0000 -0.0000\r\n* ",
+        "bare: non-integers keep four places exactly; a small one rounded to nothing is still 0.0000, sign and all");
+    Check(Out("TYPE 99.99996,9.99996,9999.9999,!") == "100.0000 10.0000 10000\r\n* ",
+        "bare: a non-integer that rounds onto an integer keeps its point; 9999.9999 is bare only because it IS 10000 in 24 bits");
+    Check(Out("TYPE FLOG(1),FEXP(-10),!") == "0.0000 0.0000\r\n* ",
+        "bare: series results are not exact zero and do not pretend to be");
+    Check(Out("TYPE 2^40,!") == "1099511627776\r\n* "
+            && Out("TYPE 1E30,!") == "1000000770626103479019923046400\r\n* "
+            && Out("TYPE 1E38,!") == "100000027226471330128161896690050138112\r\n* ",
+        "bare: large integers whole -- 2^40 exact, 1E30 and 1E38 the exact packed values, no E format invented");
+    Check(Out("TYPE 8388608,-8388608,16777216,123456789,!") == "8388608 -8388608 16777216 123456800\r\n* "
+            && Out("TYPE 1000000.5,2^-10,3/2,10/2,!") == "1000000.5000 0.0010 1.5000 5\r\n* ",
+        "bare: mantissa edges and exponent signs; 1000000.5 is not integral and says so");
+    Check(Out("TYPE FITR(-2.99),FITR(2.5),FSGN(0),FSQT(100),FCOS(0),!") == "-2 2 0 10 1\r\n* ",
+        "bare: FITR/FSGN and exact function results");
+    Check(Out("TYPE %6.02,30;TYPE !") == "   30.00\r\n* "
+            && Out("TYPE %8.04,30;TYPE !") == "   30.0000\r\n* "
+            && Out("TYPE %4.00,30;TYPE !") == "   30\r\n* "
+            && Out("TYPE %0,30,2.5,!") == "30 2.5000\r\n* ",
+        "bare: % fields untouched, explicit format always honored; %0 returns to bare-integer legacy");
+    Eval("SET A=30;SET B=2.5;SET X(3)=-45");
+    Check(Out("TYPE $") == "A=30\r\nB=2.5000\r\nX(3)=-45\r\n* ",
+        "bare: $ dump mixed, legacy mode");
+    Check(Out("TYPE %8.04,$") == "A=   30.0000\r\nB=    2.5000\r\nX(3)=-  45.0000\r\n* ",
+        "bare: $ dump in a % field keeps the field, trailing zeros and all");
+    Eval("TYPE %0");
+    Check(Out("TYPE \"X=\",30,2.5,-45,!;SET A=0;TYPE -A,A*-1,0/5,!")
+            == "X= 30 2.5000 -45\r\n0 0 0\r\n* ",
+        "bare: mixed list against a string; no -0 by negation, multiplication or division either");
 }
 
 

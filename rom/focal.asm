@@ -11,7 +11,10 @@
 ; everything typed is right or errors loudly (?OVF ?UNF ?DIV0
 ; ?DOM ?VAR ?FUN ?). Values are packed software floats (24-bit
 ; mantissa + 8-bit exponent), rounded throughout; TYPE defaults
-; to four decimal places. Reference: docs/focal.md; how it got
+; to bare integers, CVIT style (Randall, 2026-12-11, after the
+; V1.0 commit, banner unchanged: "Bare integers in the language,
+; CVIT style") and four decimal places for everything else.
+; Reference: docs/focal.md; how it got
 ; here: docs/focal-completion.md; float oracle: FocalFloat.cs.
         bits 16
         cpu 8086                ; pure 8086, enforced: M6.1 found
@@ -140,9 +143,9 @@ set_error:
 ; trailing % print nothing, ! is the only newline, # CR
 ; alone). The prompt is CVIT's too: main prints "* " with no
 ; CRLF of its own, so after a direct TYPE 5 the prompt rides
-; the same line (5.0000* ), and a program that ends without
+; the same line (5* , bare since the third ruling that day), and a program that ends without
 ; ! hands the prompt its line. TYPE 1,! is exactly what it
-; always was, TYPE ! is one blank line, !!!! is four, and
+; always was but for the bare integer, TYPE ! is one blank line, !!!! is four, and
 ; TYPE 1#,2 overprints. Errors keep Ruddy's door, not CVIT's
 ; (CVIT's messages lead with CRLF; Ruddy's ?DIV0 and kin print
 ; where they stand and end in CRLF) -- only TYPE was ruled. A comma
@@ -302,8 +305,8 @@ set_error:
 ; too, and a silent 0.0000 here before). Walks the M6.1 pool
 ; in creation order, one line per entry: letter, (subscript)
 ; when the subscript is nonzero -- negatives included -- =,
-; and the value in the retained format. X=1.0000, X(3)=9.0000,
-; X(-3)=99.0000. An empty pool prints nothing at all; a
+; and the value in the retained format. X=1, X(3)=9,
+; X(-3)=99 in legacy; a % field keeps its zeros. An empty pool prints nothing at all; a
 ; nonempty one ends each entry, the last included, in CRLF,
 ; so it counts as a ! for separator spaces. $ is an ordinary
 ; item, so TYPE "VARS",!,$ and TYPE $,9 both work; SI and the
@@ -372,7 +375,7 @@ td_done:
 ; retained until changed, Xs when the number is wider than
 ; the field (Tech Specs).  Ruddy one flagged addition: %0
 ; restores the bare legacy format (unbounded integer part,
-; four fractional digits) that is the power-on default -- the
+; bare integers, four fractional digits otherwise) that is the power-on default -- the
 ; default itself does NOT become DEC padded %8.04, because
 ; every program and battery check before M6.3 relies on bare
 ; output.  Randall to ratify the %0 spelling.  % alone (DEC
@@ -933,8 +936,16 @@ fti_ovf:
 
 ; Print fp_a in the retained format (M6.3).  Legacy (fmt_total
 ; 0, the power-on and %0 state): bare, unbounded integer part,
-; four fractional digits, minus only -- exactly the pre-M6.3
-; surface.  DEC field mode (%x.yz): a sign column (space or
+; minus only, and -- Randall, 2026-12-11, "Bare integers in
+; the language, CVIT style" -- an exactly integral value with
+; no decimal point at all (30, 2026, -45, 0), four fractional
+; digits for everything else (1/3 is 0.3333, 2.5 is 2.5000:
+; integers only, no trailing-zero trim).  Integral is exact on
+; the packed value, never an epsilon and never the rounded
+; digits: 99.99996 rounds to 100.0000 and keeps its point,
+; 0.00004 keeps 0.0000, and 9999.9999 goes bare only because
+; it IS 10000 in a 24-bit mantissa.  DEC field mode (%x.yz):
+; a sign column (space or
 ; minus; Ruddy keeps minus-only, no DEC plus), x-yz integer
 ; digits with leading zeros as spaces, the point if yz > 0,
 ; yz fractional digits trailing zeros included, and X in
@@ -1037,6 +1048,38 @@ pn_print:
         je pn_legacy
         jmp pn_field
 pn_legacy:
+        ; Bare-integer test, exact on the unpacked packed value
+        ; in wa (magnitude, signed exponent), which the bignum
+        ; work above never touched.  Zero is integral (and its
+        ; sign byte is 0: fp_pack stores zero all-zero, so no
+        ; -0 exists to print); exponent >= 0 is integral;
+        ; exponent -n is integral exactly when the magnitude's
+        ; low n bits are all clear, and n >= 24 with a nonzero
+        ; 24-bit magnitude never is.  The rounded digits are
+        ; not consulted, so a non-integer that rounds onto an
+        ; integer at four places keeps its ".0000".
+        mov byte [es:pr_bare],0
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jz pn_bare_yes
+        mov ax,[es:wa+6]
+        test ax,ax
+        jns pn_bare_yes
+        neg ax
+        cmp ax,24
+        jae pn_bare_no
+        mov cx,ax
+        mov bx,[es:wa]
+        mov dx,[es:wa+2]
+ pn_bare_bits:
+        shr dx,1
+        rcr bx,1
+        jc pn_bare_no           ; a set bit below the point
+        loop pn_bare_bits
+ pn_bare_yes:
+        mov byte [es:pr_bare],1
+ pn_bare_no:
         cmp byte [es:pr_sign],0
         je pn_lpos
         mov al,'-'
@@ -1046,6 +1089,10 @@ pn_legacy:
         jne pn_have
         mov al,'0'
         call putc
+        cmp byte [es:pr_bare],0
+        jne pr_ret              ; exact zero: 0, not 0.0000.  A
+                                ; small non-integer rounded to
+                                ; nothing still says 0.0000 below
         mov si,fraction
         call puts
         jmp pr_ret
@@ -1064,6 +1111,10 @@ pn_int:
         dec si
         cmp si,pr_dig+3
         ja pn_int
+        cmp byte [es:pr_bare],0
+        jne pr_ret              ; integral: the four digits left
+                                ; in pr_dig are .0000 by
+                                ; construction, and stay unprinted
         mov al,'.'
         call putc
         jmp pn_fracd
@@ -4741,6 +4792,7 @@ fp_quo       equ 0x2260
 pr_arr       equ 0x2270
 pr_dig       equ 0x22A0
 pr_cnt       equ 0x22E0
+pr_bare      equ 0x22E1         ; byte; legacy TYPE: value exactly integral
 num_acc      equ 0x2310
 num_e10      equ 0x2316
 num_started  equ 0x2318
@@ -4797,6 +4849,12 @@ ld_seen      equ 0x2810
 %endif
 %if call_hi+16 > w_saved
 %error "call_hi overlaps w_saved"
+%endif
+%if pr_dig+64 > pr_cnt
+%error "printer digits overlap pr_cnt"
+%endif
+%if pr_bare+1 > num_acc
+%error "printer scratch overlaps number parser"
 %endif
 %if pw_exp+2 > line_temp
 %error "power scratch overlaps line/run scratch"

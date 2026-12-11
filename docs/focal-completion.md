@@ -592,7 +592,10 @@ year twelve months in order; 0 says BYE and exits through
 G 99.99. What still shows is only four decimals, the bare
 default: `NOVEMBER 2026.0000`, 46350 as `4.00006350.0000`.
 The price, named: direct mode feels like CVIT now -- TYPE 5
-and the prompt share a line unless you ask for !.
+and the prompt share a line unless you ask for !. (The grid
+above is M6.6 as committed, edfbdb1. Randall ruled the four
+decimals away the same day; the replaced grid is in the
+bare-integers section below.)
 
 Acceptance citizens, small:
 
@@ -669,6 +672,117 @@ float scratch, 0x2400 frames, 0x2800 library, 0x3000 FOR
 bodies), program 0x4000-0x83FF, pool 0x8400-0x93FF, stack from
 0xFFFE; asserts pin the regions apart.
 
+### Bare integers, CVIT style (done 2026-12-11, uncommitted)
+
+Ruling, Randall 2026-12-11, third of the day and after the V1.0
+commit (edfbdb1): "Bare integers in the language, CVIT style" --
+chosen over adapting the calendar with `%` formats. The banner
+stays `FOCAL/86 V1.0`; whether this earns a version bump is his
+call, flagged below. Uncommitted, pending his word, as always.
+
+Precedent checked first, in CVIT's own printer (biscvit
+`scripts/cpu6_float.py`, `fp_print`, called from `focal.py`'s
+`h_type`; read-only). CVIT is decimal floating point and prints
+six significant digits, rounded, with trailing zeros TRIMMED
+(last-nonzero digit), fixed notation for decimal exponents
+-3..6 and Nova-style `0.ddddddE+XX` outside it; zero is `0`,
+negatives a leading minus. So CVIT's non-integers are trimmed
+too -- `2.5`, not `2.5000`. Randall was briefed integers bare,
+non-integers keeping Ruddy's four places, and that is what was
+built: integers only, no silent trim. The full CVIT manner
+(trim, six digits, automatic E) is a flagged option below, and
+it is entangled with the parked E-format question.
+
+The rule as built, in `pn_legacy` and nowhere else: legacy TYPE
+(power-on / `%0`, `$` included, both callers of `print_number`)
+prints an exactly integral value with no decimal point; every
+non-integer keeps four fractional digits byte for byte;
+`%x.yz` fields are untouched, explicit format always honored
+(`%8.04,30` is still `   30.0000`, Xs and sign column included).
+Integral is exact on the unpacked packed value in `wa`, which
+the bignum printer never touches: zero (all-zero, so no -0
+exists), exponent >= 0, or exponent -n with the 24-bit
+magnitude's low n bits all clear (n >= 24 nonzero never). No
+epsilon, and the rounded digits are not consulted. The edges,
+all pinned: `0 -0 30 2026 -45 46350`; `1/3,2.5,0.5,-2.5,1E-3`
+four places; `0.00004` and `-0.00004` still `0.0000`/`-0.0000`;
+`99.99996` and `9.99996` round onto `100.0000`/`10.0000` and
+keep the point, while `9999.9999` is bare `10000` only because
+it is 10000 in 24 bits (spacing there is coarser than the
+spelling; `(9999.9999-10000)*1000000` is 0); `FLOG(1)` and
+`FEXP(-10)` are `0.0000`, series results not pretending to be
+exact; `2^40` = `1099511627776`, `1E30` =
+`1000000770626103479019923046400`, `1E38` likewise whole, the
+exact packed values with no E format invented; mantissa edges
+8388608 / -8388608 / 16777216, `123456789` as `123456800`,
+`1000000.5` non-integral; FITR/FSGN/`FSQT(100)`/`FCOS(0)` bare;
+FRAN decimals; `$` mixed in legacy and in `%8.04`; no -0 by
+negation, multiplication or division. One new scratch byte,
+`pr_bare` at 0x22E1, with overlap asserts proven to fire.
+
+Verification, M6.6 discipline, not re-blessing. The whole FOCAL
+console transcript of the 418-check battery was captured raw on
+both ROMs with one scratch harness (two harness-only changes,
+console bytes unaffected: EvalNumber's regex admits a bare
+integer, and `&&`/`||` became non-short-circuit, because a
+failing old expectation otherwise skips a side-effectful Eval
+on its right and the transcript diverges by harness, not ROM --
+found exactly there, at a skipped WRITE):
+
+- edfbdb1: 32,521 bytes, 418 PASS. Bare: 28,571 bytes. A
+  state-set alignment proves the new transcript is the old with
+  exactly 790 x `.0000` (each after a digit) deleted -- zero
+  insertions, substitutions or other deletions. The 9 `.0000`
+  remaining account for themselves: three legacy series
+  non-integers (`FEXP(-10)`, `FLOG(1)`, `FLOG(2.718281828)` as
+  `1.0000`), four echoed inputs, two `%8.04` fields. Sieve
+  `%4.00` rows, dullboy and the Mandelbrot grid are in that
+  transcript, unchanged by construction; only `PRIMES 15`
+  lost its point.
+- 95 checks failed their old expectations; 110 check sites
+  moved in all, because the 15 negative checks (`!Contains
+  "99.0000"` and kin) would have passed vacuously forever.
+  Every moved expectation is the captured bytes, and bare
+  digits are matched with their context (CRLF, prompt, `!`, or
+  the whole `Out` string), never alone -- the echo contains
+  digits too. Several checks got stronger: exact `Out` strings
+  where Ordered/Contains used to do. 12 checks added, the
+  edges above. EvalNumber in the repo battery admits the bare
+  form now, with the reason in a comment.
+
+The calendar, the picture, replaced. `tapes/calendar.foc`
+unmodified (sha256 unchanged), November 2026 verbatim from the
+machine -- the three-character cells the program always meant:
+
+```text
+   NOVEMBER 2026
+  S  M  T  W  T  F  S
+  1  2  3  4  5  6  7
+  8  9 10 11 12 13 14
+ 15 16 17 18 19 20 21
+ 22 23 24 25 26 27 28
+ 29 30
+```
+
+October holds too (four blank cells, 14 spaces, then `1  2  3`;
+31 days); DATE is `THURSDAY, NOVEMBER 26, 2026` and
+`DAY NUMBER 46350` whole -- the thousands and the rest simply
+meet, no `%` anywhere; BETWEEN `DIFFERENCE 45 DAYS` and
+`DIFFERENCE -45 DAYS`; the whole year twelve months in order,
+February 28, December ending `27 28 29 30 31`, not one `.0000`
+in the session; 0 says BYE. Month 13 still refused, in the
+battery.
+
+Battery 418 -> 430 PASS / 0 FAIL on quack. ROM exactly 65,536
+bytes; interpreter 0x0000-0x2B3E, 11,071 bytes (+82 for the
+exact test and its two exits), then 54,449 bytes of 0xFF
+padding and the reset vector; rebuild from source
+byte-identical. Zero 0F at opcode position in the listing
+(3,615 emitting lines parsed, prefixes skipped; 20 lines carry
+a 0F operand byte), `cpu 8086` standing guard. Docs
+re-captured: focal.md transcripts, dialect table (non-integers
+are a row now), limits and porter line numbers; README status.
+
 ## Shipped in V1.0, Randall can overturn
 
 The flagged defaults, consolidated. Each was named in its
@@ -700,7 +814,14 @@ milestone; none was ratified one by one, and V1.0 ships them:
 
 - E format (`%` alone): wants the manual page and the
   DEC-vs-CVIT pick (DEC `%`, CVIT automatic, or neither). `?`
-  until then, pinned.
+  until then, pinned. CVIT's full print manner rides with it:
+  trailing zeros trimmed on non-integers too, six significant
+  digits, automatic E outside decimal exponents -3..6
+  (biscvit `fp_print`). Bare integers took only the integers,
+  as briefed; the trim is Randall's to rule, and large integers
+  print whole until then (`1E38` is 39 digits).
+- A version bump for bare integers: the banner still says
+  V1.0, taken without a ruling either way.
 - The emulator still executes 386-style 0F 8x; removing it
   makes the next relapse fail loudly. The ROM has none.
 - Invalid-value encoding: unruled, and errors as messages that
@@ -714,14 +835,20 @@ milestone; none was ratified one by one, and V1.0 ships them:
 
 ## Open questions for Randall
 
-1. E format: DEC `%` alone, CVIT automatic, or neither?
+1. E format: DEC `%` alone, CVIT automatic, or neither? And
+   with it, CVIT's trailing-zero trim on non-integers
+   (`2.5` for `2.5000`), or four places stand?
 2. Remove the emulator's 0F 8x support?
 3. Anything in "shipped, can overturn" to overturn?
 4. ~~SET's CRLF, banner version, TYPE's final CRLF~~ -- ruled
    2026-12-11: SET silent, V1.0, TYPE goes CVIT manners (prompt
    rides the line, CVIT's own feel; overturnable if direct mode
-   wants a fresh-line prompt). The language is finished; the
+   wants a fresh-line prompt). Same day, after the commit:
+   "Bare integers in the language, CVIT style" -- built and
+   verified above, uncommitted. The language is finished; the
    9900 port starts when he says so.
+5. Does bare integers earn a banner bump (V1.1), or is it
+   V1.0 as finished?
 
 ## Standing constraints
 

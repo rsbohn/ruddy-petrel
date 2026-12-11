@@ -5,22 +5,24 @@ system underneath. Pure 8086 NASM (`rom/focal.asm`, `cpu 8086`
 enforced), software floating point, polled console and paper
 tape. This is the language reference as finished 2026-12-11
 (M6.6; Randall, same day: "SET goes silent, finish with docs
-and V1.0", then "TYPE goes CVIT manners").
+and V1.0", then "TYPE goes CVIT manners", then, after the
+V1.0 commit, "Bare integers in the language, CVIT style" --
+the banner still says V1.0; a bump is his call).
 How it got here, milestone by milestone, is
 [focal-completion.md](focal-completion.md); the float format is
 [floating-point.md](floating-point.md), with `FocalFloat.cs` as
 the host oracle. Every transcript below was captured from the
 ROM in the emulator or is pinned byte-for-byte in
-`Ruddy.SelfTest` (418 checks); none is invented. CRLF is shown
+`Ruddy.SelfTest` (430 checks); none is invented. CRLF is shown
 as a line break.
 
 ```text
 FOCAL/86 V1.0
 * SET A=2+2
 * TYPE A
-4.0000* TYPE [1+2]*<3+1>,2^3^2,-2^2,6.02E2
-12.0000 512.0000 -4.0000 602.0000* TYPE FITR(-2.99),FSGN(0),FSQT(2),FRAN()
--2.0000 0.0000 1.4142 0.3166*
+4* TYPE [1+2]*<3+1>,2^3^2,-2^2,6.02E2
+12 512 -4 602* TYPE FITR(-2.99),FSGN(0),FSQT(2),FRAN()
+-2 0 1.4142 0.3166*
 ```
 
 The governing principle, M6.4 onward: **no silent wrong
@@ -56,7 +58,7 @@ nothing).
 
 ```text
 * SET A=1;TYPE A;TYPE A+1
-1.00002.0000*
+12*
 ```
 
 (`TYPE` prints no final CRLF at all, `;` or end of line -- CVIT
@@ -142,9 +144,9 @@ the exponent marker, so `2E` is `?`.
 ```text
 * SET X(3)=9;SET X(-3)=99
 * TYPE $
-A=4.0000
-X(3)=9.0000
-X(-3)=99.0000
+A=4
+X(3)=9
+X(-3)=99
 ```
 
 ## Expressions and numbers
@@ -195,11 +197,37 @@ rides the same line, and a program that ends or `QUIT`s
 without `!` hands the prompt its line. The old `TYPE 1,!`
 idiom is byte-for-byte itself. Errors kept Ruddy's door, not
 CVIT's: CVIT's messages lead with a CRLF, Ruddy's print where
-they stand and end in one (`TYPE 1,1/0` is `1.0000 ?DIV0`).
+they stand and end in one (`TYPE 1,1/0` is `1 ?DIV0`).
 
-The power-on default is bare: unbounded integer part, four
-fractional digits, rounded -- not DEC's padded `%8.04`, because
-every Ruddy program before M6.3 relies on it. `TYPE %x.yz` is
+The power-on default is bare, and since Randall's third ruling
+of 2026-12-11 ("Bare integers in the language, CVIT style")
+that means what CVIT means: an exactly integral value prints
+with no decimal point at all (`30`, `2026`, `-45`, `0`), and
+everything else keeps four fractional digits, rounded, exactly
+as before (`1/3` is `0.3333`, `2.5` is `2.5000`). Integers
+only -- CVIT's own printer also trims trailing zeros on
+non-integers (six significant digits, automatic E outside a
+fixed range); Ruddy was not ruled that, so `2.5000` stands, and
+the trim is a flagged option in
+[focal-completion.md](focal-completion.md). Not DEC's padded
+`%8.04` either, because every Ruddy program before M6.3 relies
+on the bare shape.
+
+Integral is exact on the packed value -- zero, a nonnegative
+exponent, or a magnitude whose bits below the point are all
+clear -- never an epsilon and never the rounded digits. So a
+non-integer that rounds onto an integer at four places keeps
+its point (`99.99996` is `100.0000`), a small one rounded to
+nothing is still `0.0000` (`0.00004`, and `FLOG(1)`, whose
+series is not exact zero and does not pretend to be), and
+`9999.9999` prints `10000` only because it *is* 10000 in a
+24-bit mantissa. There is no -0 to print: zero is stored
+all-zero, so `-0`, `-A` for A=0 and `0/5` are all `0`. Large
+integers print whole, the exact packed value: `2^40` is
+`1099511627776`, `1E30` is `1000000770626103479019923046400` --
+no E format is invented to shorten them. `$` follows the
+retained format, so a legacy dump mixes `A=30` with `B=2.5000`
+and a `%8.04` dump keeps every trailing zero. `TYPE %x.yz` is
 DEC 1968: `x` total digits (at most 19), `yz` right of the
 point, leading zeros as spaces, trailing zeros kept, a sign
 column (space or minus) so columns align, retained until
@@ -216,6 +244,9 @@ purpose, see below.
 3.5000*
 * FOR I=1,5;TYPE %4.00,I;
     1    2    3    4    5* TYPE %0,!
+
+* TYPE 30,2.5,99.99996,0,!
+30 2.5000 100.0000 0
 ```
 
 ## ASK, captured
@@ -224,7 +255,7 @@ purpose, see below.
 * ASK "YEAR "Y
 YEAR 2026
 * TYPE Y+1
-2027.0000*
+2027*
 ```
 
 ## Errors
@@ -250,7 +281,7 @@ All print a message, abort any running program, and return to
 * TYPE FZZZ(2)
 ?FUN
 * TYPE 1 2
-1.0000?
+1?
 ```
 
 ## Paper tape
@@ -284,8 +315,8 @@ sequence all survive. `ERASE` is program only.
 256 lines x 62 statement characters; groups 0-255, steps 0-99;
 512 pool entries; subscripts and `^` exponents int16; `DO` and
 `FOR` 8 deep each; direct lines 250 characters; `%` fields at
-most 19 digits. The interpreter is 10,989 bytes of ROM
-(0x0000-0x2AEC, then 54,531 bytes of 0xFF padding and the reset
+most 19 digits. The interpreter is 11,071 bytes of ROM
+(0x0000-0x2B3E, then 54,449 bytes of 0xFF padding and the reset
 vector) and lives in the low 64 KiB of the 128 KiB RAM.
 
 ## A program: the sieve
@@ -314,7 +345,7 @@ is silent and `TYPE` has CVIT manners, the grid holds.
     2    3    5    7   11
    13   17   19   23   29
    31   37   41   43   47
-PRIMES 15.0000
+PRIMES 15
 ```
 
 The other acceptance citizens: dullboy (bounded), CVIT's
@@ -332,15 +363,31 @@ line-number spelling, now draws its whole grid: single digits
 padded in row by 5.20's end-of-line pad space, October's four
 blank cells in the first row, the minus of -45 in place. The
 price is the direct-mode feel, CVIT's own: `TYPE 5` and the
-prompt share a line unless you ask for `!`. What still shows
-is four decimals, the bare default: `NOVEMBER 2026.0000`, day
-number 46350 as `4.00006350.0000`. `ERASE` and line entry still
-print a CRLF each; only `SET` and `TYPE` were ruled.
+prompt share a line unless you ask for `!`. Four decimals were
+the last thing showing, and Randall ruled them away the same
+day ("Bare integers in the language, CVIT style", chosen over
+adapting the calendar with `%` formats): the unmodified tape
+now draws the grid in the three-character cells it always
+meant, `NOVEMBER 2026`, day number `46350` whole instead of
+`4.00006350.0000`, `DIFFERENCE -45 DAYS`. `ERASE` and line entry
+still print a CRLF each; only `SET`, `TYPE` and the integers
+were ruled.
+
+```text
+   NOVEMBER 2026
+  S  M  T  W  T  F  S
+  1  2  3  4  5  6  7
+  8  9 10 11 12 13 14
+ 15 16 17 18 19 20 21
+ 22 23 24 25 26 27 28
+ 29 30
+```
 
 | Point | Ruddy V1.0 | Precedent |
 | --- | --- | --- |
 | `FSGN(0)` | 0 | CVIT and FOCAL-71+, not FOCAL-69's 1 |
-| TYPE default | Bare, four decimals, no final CRLF; prompt rides the line | CVIT, ruled 2026-12-11 (DEC padded `%8.04`; CVIT also has automatic E outside a range, Ruddy does not) |
+| TYPE default | Bare integers, four decimals otherwise, no final CRLF; prompt rides the line | CVIT, ruled 2026-12-11 (DEC padded `%8.04`) |
+| Non-integers | Four places always (`2.5000`) | CVIT trims trailing zeros, 6 significant digits, automatic E outside -3..6; not taken, flagged |
 | `%0` | Restores bare | Ruddy addition, shipped V1.0 |
 | E format (`%` alone) | `?`, deferred | DEC `%` vs CVIT automatic: Randall's pick, manual page first |
 | IF | Nonzero and DEC three-way, coexisting | Ruddy's form kept, CVIT/DEC form added M6.5 |
@@ -367,34 +414,37 @@ abbreviation misspellings.
 ## For the porter
 
 The language is most of `rom/focal.asm`; the board layer a port
-replaces is small and named. Line numbers are V1.0's.
+replaces is small and named. Line numbers are the bare-integer tree's (banner still V1.0).
 
-- Startup and segments: `start` (24) -- DS = ROM (0xF000),
-  ES = SS = 0, SP = 0xFFFE, banner, then `main` (35). All RAM
+- Startup and segments: `start` (27) -- DS = ROM (0xF000),
+  ES = SS = 0, SP = 0xFFFE, banner, then `main` (38). All RAM
   access is `[es:...]`; all ROM tables are DS. Reset vector and
-  padding at the end (4820): far jump to F000:0000.
-- Console: `getc` (3690), `putc` (3696), `puts` (3705) -- ports
+  padding at the end (4878): far jump to F000:0000.
+- Console: `getc` (3741), `putc` (3747), `puts` (3756) -- ports
   00 (status: bit 0 input, bit 1 output ready) and 01 (data).
-  `readline` (60) above them is language manners (echo,
+  `readline` (63) above them is language manners (echo,
   uppercase, 250 cap), not hardware.
 - Tape: PTR status/data 0x10/0x11, PTP 0x18/0x19, touched in
   exactly four places: the mounted tests in `library_save`
-  (3406) and `library_load` (3556), `ptp_putc` (3546) and
-  `ptr_poll` (3656). EOF is a status bit, never a data byte.
-- RAM equates and build-time overlap asserts: 4680 onward.
+  (3457) and `library_load` (3607), `ptp_putc` (3597) and
+  `ptr_poll` (3707). EOF is a status bit, never a data byte.
+- RAM equates and build-time overlap asserts: 4731 onward.
   Buffer 0x0200; pool count, `FRAN` state, format and chain
   state 0x0300; ASK/DO/LOAD remainder slots 0x0400-0x0DFF;
   float and function scratch 0x2200; line/run scratch and call
   and FOR frames 0x2400; library scratch 0x2800; FOR body slots
   0x3000-0x37FF; program 0x4000-0x83FF (256 x 68); variable pool
   0x8400-0x93FF (512 x 8); stack down from 0xFFFE.
-- Language, roughly: `do_set`/`do_type` 89-443, parser and `^`
-  444-815, `var_ref` 816, number printing 951-1297, float
-  runtime 1298-1758, decimal parser 1759-2138, store and line
-  numbers 2139-2399, chain loop and dispatcher 2400-2521, ASK
-  2522, GO/DO/RETURN/QUIT, `do_if` 2852, `do_for` 3005, WRITE
-  3181, ERASE, LIBRARY 3384-3689, strings and float constants
-  3714-3757, functions 3758-4679. Errors ride one `fp_err` byte
+- Language, roughly: `do_set` 92 / `do_type` 166, parser and
+  `^` from `parse_expr` 447, `var_ref` 819, number printing
+  937 (`print_number` 962; the bare-integer test is in
+  `pn_legacy`, exact on the unpacked value), float runtime
+  1339, decimal parser `parse_number` 1810, store and line
+  numbers `store_line` 2190, chain loop and dispatcher
+  `execute_buffer` 2451, `do_ask` 2573, GO/DO/RETURN/QUIT
+  (`do_goto` 2676), `do_if` 2903, `do_for` 3056, WRITE
+  `write_program` 3232, ERASE 3367, LIBRARY `do_library` 3435,
+  strings 3765, functions and their packed constants from 3781. Errors ride one `fp_err` byte
   and one `do_error` door; flow rides `flow`, `running`,
   `program_abort` and `stmt_next`.
 
