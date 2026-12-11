@@ -95,6 +95,10 @@ read_done:
         pop bx
         cmp byte [es:fp_err],0
         jne set_fp_error
+        call check_eol          ; M6.4: SET A=1;TYPE A is ?,
+        jnc set_store           ; and A is NOT stored first
+        jmp set_error
+ set_store:
         mov ax,[es:fp_a]
         mov [es:bx],ax
         mov ax,[es:fp_a+2]
@@ -106,59 +110,125 @@ set_fp_error:
         call fp_report_error
         ret
 set_error:
-        mov si,err_msg
-        call puts
-        ret
+        jmp do_error
 
-; TYPE [item][,...][,!]: an item is a double-quoted string
-; (printed literally, FOCAL style), a % format spec (M6.3,
-; below), or an expression.  A format spec prints nothing
-; itself, so its comma prints no separator space either, and
-; a bare format line (TYPE %6.02) prints no blank line -- it
-; just changes the retained format, as DEC samples use it.
-; The comma after a format is optional (DEC samples show both
-; TYPE %6.01,A and T %1.0 FSGN(2.78)).
+; TYPE items: a double-quoted string (printed literally,
+; FOCAL style), a % format spec (M6.3, below), ! (CRLF), #
+; (CR alone), $ (the symbol dump, below), or an expression.
+; ! and # are CVIT's h_type items (M6.4; Ruddy used to know
+; ! only after a comma at the very end, read TYPE ! as 0.0000,
+; and lose the 2 in TYPE 1!,2). CVIT prints no final CRLF at
+; all; Ruddy always has, and keeps it -- with one rule so the
+; old ,! idiom stays byte-for-byte: a ! (or a $ dump, which
+; ends in CRLF) as the last item suppresses the final one.
+; So TYPE 1,! is exactly what it always was, TYPE ! is one
+; blank line, !!!! is four, and TYPE 1#,2 overprints. A comma
+; between items prints one separator space, except before
+; !/#/$ and after !/#/$, where a space would be noise; !/#/$
+; need no comma before or after them, repeated and trailing
+; commas are eaten (CVIT manners), and anything else unread
+; -- TYPE 1 2, TYPE 1;TYPE 2, a stray ) -- is ? after what
+; already printed, aborting a running program. A format spec
+; prints nothing itself, so its comma prints no space either,
+; and a bare format line (TYPE %6.02) prints no blank line;
+; the comma after a format is optional (DEC samples show both
+; TYPE %6.01,A and T %1.0 FSGN(2.78)). An unterminated string
+; is ? too, after the text it managed to print.
  do_type:
         mov si,buffer
         call skip_cmdword
+        mov byte [es:type_bang],0
  type_next:
         call skip_spaces
         cmp byte [es:si],0
-        je type_done
+        jne tn_1
+        jmp type_end
+ tn_1:
         cmp byte [es:si],'"'
-        je tr_ts
+        jne tn_2
+        jmp type_string
+ tn_2:
         cmp byte [es:si],'%'
-        jne type_expr
+        jne tn_3
         jmp type_format
- type_expr:
+ tn_3:
+        cmp byte [es:si],'!'
+        je type_bang_item
+        cmp byte [es:si],'#'
+        je type_hash
+        cmp byte [es:si],'$'
+        je type_dollar
         call parse_expr
         cmp byte [es:fp_err],0
-        jne type_error
+        je tn_print
+        jmp type_error
+ tn_print:
         call print_number
+        mov byte [es:type_bang],0
+        jmp type_join
+ type_bang_item:
+        inc si
+        push si
+        mov si,crlf
+        call puts
+        pop si
+        mov byte [es:type_bang],1
+        jmp type_join
+ type_hash:
+        inc si
+        mov al,0x0D             ; CR alone: overprint, CVIT's #
+        call putc
+        mov byte [es:type_bang],2
+        jmp type_join
+ type_dollar:
+        inc si
+        call type_dump          ; sets type_bang itself
+        jmp type_join
  type_join:
         call skip_spaces
+        cmp byte [es:si],0
+        je type_end
         cmp byte [es:si],','
-        jne type_done
-        inc si
+        je tj_comma
         cmp byte [es:si],'!'
-        je type_newline
+        je tj_next
+        cmp byte [es:si],'#'
+        je tj_next
+        cmp byte [es:si],'$'
+        je tj_next
+        cmp byte [es:type_bang],0
+        jne tj_next             ; after !/#/$ no comma is owed
+        jmp do_error            ; unread text is ?, not dropped
+ tj_next:
+        jmp type_next
+ tj_comma:
+        inc si
+        call skip_spaces
+        cmp byte [es:si],','
+        je tj_comma             ; repeats eaten, CVIT manners
+        cmp byte [es:si],0
+        je type_end             ; trailing comma likewise
+        cmp byte [es:type_bang],0
+        jne tj_next
+        cmp byte [es:si],'!'
+        je tj_next
+        cmp byte [es:si],'#'
+        je tj_next
+        cmp byte [es:si],'$'
+        je tj_next
         mov al,' '
         call putc
         jmp type_next
- type_newline:
-        inc si
+ type_end:
+        cmp byte [es:type_bang],1
+        je te_ret               ; last item ! or $: already ended
         mov si,crlf
         call puts
-        ret
- type_done:
-        mov si,crlf
-        call puts
+ te_ret:
         ret
  type_error:
         call fp_report_error
         ret
-tr_ts:
-        jmp type_string
  type_format:
         call parse_format
         jnc tf_ok
@@ -172,10 +242,6 @@ tr_ts:
         cmp byte [es:si],','
         jne tf_next
         inc si
-        call skip_spaces
-        cmp byte [es:si],'!'
-        jne tf_next
-        jmp type_newline
  tf_next:
         jmp type_next
  type_string:
@@ -184,7 +250,7 @@ tr_ts:
         mov al,[es:si]
         cmp al,0
         jne ts_char
-        jmp type_done
+        jmp do_error            ; unterminated: ?, not a shrug
  ts_char:
         cmp al,'"'
         je ts_done
@@ -193,7 +259,74 @@ tr_ts:
         jmp ts_loop
  ts_done:
         inc si
+        mov byte [es:type_bang],0
         jmp type_join
+
+; type_dump: TYPE $ (M6.4; DEC's symbol dump, absent in CVIT
+; too, and a silent 0.0000 here before). Walks the M6.1 pool
+; in creation order, one line per entry: letter, (subscript)
+; when the subscript is nonzero -- negatives included -- =,
+; and the value in the retained format. X=1.0000, X(3)=9.0000,
+; X(-3)=99.0000. An empty pool prints nothing (the statement's
+; own final CRLF still lands); a nonempty one ends in CRLF, so
+; it counts as a ! for the final-CRLF rule. $ is an ordinary
+; item, so TYPE "VARS",!,$ and TYPE $,9 both work; SI and the
+; format state survive.
+type_dump:
+        push si
+        mov di,var_pool
+        mov cx,[es:var_count]
+        jcxz td_empty
+        mov byte [es:type_bang],1
+td_loop:
+        push cx
+        push di
+        mov ax,[es:di]
+        add al,'A'
+        call putc
+        pop di
+        push di
+        mov ax,[es:di+2]
+        test ax,ax
+        jz td_eq
+        push ax
+        mov al,'('
+        call putc
+        pop ax
+        test ax,ax
+        jns td_pos
+        push ax
+        mov al,'-'
+        call putc
+        pop ax
+        neg ax                  ; -32768 stays 32768 unsigned
+td_pos:
+        call print_integer
+        mov al,')'
+        call putc
+td_eq:
+        mov al,'='
+        call putc
+        pop di
+        push di
+        mov ax,[es:di+4]
+        mov [es:fp_a],ax
+        mov ax,[es:di+6]
+        mov [es:fp_a+2],ax
+        call print_number
+        mov si,crlf
+        call puts
+        pop di
+        pop cx
+        add di,var_entsize
+        dec cx
+        jz td_done
+        jmp td_loop
+td_empty:
+        mov byte [es:type_bang],0
+td_done:
+        pop si
+        ret
 
 ; parse_format: SI at '%' -> retained format state, CF=1 if bad.
 ; DEC (1968 manual, DEC-08-AJAB-D): %x.yz, x = TOTAL digits
@@ -372,6 +505,10 @@ tr_a3:
         mov al,[es:si]
         cmp al,'('
         je factor_paren
+        cmp al,'['
+        je factor_paren
+        cmp al,'<'
+        je factor_paren
         cmp al,'-'
         je factor_neg
         cmp al,0x2E
@@ -389,9 +526,9 @@ factor_variable:
         jmp factor_try_func
 factor_var_real:
         cmp al,'A'
-        jb factor_zero
+        jb factor_bad
         cmp al,'Z'
-        ja factor_zero
+        ja factor_bad
         call var_ref
         cmp byte [es:fp_err],0
         jne fvr_ret
@@ -401,17 +538,38 @@ factor_var_real:
         mov [es:fp_a+2],ax
 fvr_ret:
         ret
-factor_zero:
-        xor ax,ax
-        mov [es:fp_a],ax
-        mov [es:fp_a+2],ax
+; M6.4, root fix one: an unrecognized factor used to be a
+; silent zero ([1+2] was 0, 2+*3 was 2, an empty expression
+; was 0). Now it is fp_err 6, the plain ?, through the same
+; plumbing as ?OVF -- reported by the handler, aborting any
+; running program. FRAN() is special-cased where it lives;
+; nothing else legitimately parsed a bare ) as a value.
+factor_bad:
+        mov byte [es:fp_err],6
         ret
+; DEC grouping: (), [] and <> all group, nest and mix, but a
+; bracket must close with its own kind -- [1+2) and a missing
+; close are ?, not a guess. Subscripts and function calls
+; stay () only; X[2] leaves the [ unread and the statement's
+; end-of-line check (root fix two) says ? about it.
 factor_paren:
+        mov ah,')'
+        cmp al,'('
+        je fg_go
+        mov ah,']'
+        cmp al,'['
+        je fg_go
+        mov ah,'>'
+fg_go:
         inc si
+        push ax                 ; AH = the close this open wants
         call parse_expr
-        call skip_spaces
-        cmp byte [es:si],')'
+        pop ax
+        cmp byte [es:fp_err],0
         jne factor_done
+        call skip_spaces
+        cmp [es:si],ah
+        jne factor_bad
         inc si
 factor_done:
         ret
@@ -530,6 +688,41 @@ skip_spaces:
 skip_done:
         ret
 
+; M6.4, root fix two: trailing text. Handlers used to ignore
+; whatever they had not read (SET A=1;TYPE A dropped the TYPE,
+; GO 1.10 XYZ jumped anyway). check_eol: CF=1 if anything but
+; spaces remains at [es:si]. Statements whose rest of line is
+; legitimately theirs (COMMENT, FOR and IF bodies, strings)
+; do not call it; their bodies are statements and check
+; themselves when they run.
+check_eol:
+        call skip_spaces
+        cmp byte [es:si],0
+        je ce_ok
+        stc
+        ret
+ce_ok:
+        clc
+        ret
+
+; parse_line_arg: a required line-number argument, whole line.
+; CF=1 if no digit, a bad number (ln_bad), or trailing text.
+; AX = key on success, as parse_line_number left it.
+parse_line_arg:
+        call skip_spaces
+        mov al,[es:si]
+        cmp al,'0'
+        jb pla_bad
+        cmp al,'9'
+        ja pla_bad
+        call parse_line_number
+        cmp byte [es:ln_bad],0
+        jne pla_bad
+        jmp check_eol           ; preserves AX
+pla_bad:
+        stc
+        ret
+
 ; ------------------------------------------------------------------
 ; Variables (M6.1, CVIT/dusky semantics): a single letter A-Z
 ; with an optional (expr) subscript, default 0, so X and X(0)
@@ -568,7 +761,11 @@ var_ref:
 vr_close:
         call skip_spaces
         cmp byte [es:si],')'
-        jne vr_convert
+        je vr_closed
+        mov byte [es:fp_err],6  ; X(2 and X(2] are ?, not X(2)
+        pop dx
+        ret
+vr_closed:
         inc si
 vr_convert:
         call fp_to_int16        ; AX = subscript, or fp_err
@@ -1478,7 +1675,17 @@ fp_div_noround:
 ; Digits accumulate into a 48-bit integer (num_acc, at most 14
 ; significant digits) with a decimal exponent (num_e10); the value
 ; is packed once, then scaled by 10^e10 one power at a time.
-; Mirrors FocalFloat.FromDecimal in the C# oracle.
+; Mirrors FocalFloat.FromDecimal in the C# oracle. M6.4: an
+; E exponent (6.02E2, 1E-3, 1E+3, .5E2 -- CVIT has these;
+; Ruddy read 1E2 as 1 and dropped the rest) folds straight
+; into num_e10, so overflow and underflow are the scaling
+; loop's own ?OVF/?UNF and 0E999 is plain zero. E right after
+; digits is ALWAYS the exponent marker: 2E and 2E+ are ?,
+; never 2 and never 2 times the variable (2*E is that, and E
+; alone is still a variable). A point with no digits at all
+; is ? too. The exponent saturates while reading, so 1E9999
+; neither hangs nor wraps: the scale loop errors in dozens
+; of steps, long before the count runs out.
 parse_number:
         xor ax,ax
         mov [es:num_acc],ax
@@ -1487,14 +1694,15 @@ parse_number:
         mov [es:num_e10],ax
         mov byte [es:num_started],0
         mov byte [es:num_sig],0
+        mov byte [es:num_digits],0
 pn_int_loop:
         mov al,[es:si]
         cmp al,0x2E
         je pn_point
         cmp al,0x30
-        jb pn_convert
+        jb pn_maybe_e
         cmp al,0x39
-        ja pn_convert
+        ja pn_maybe_e
         call pn_take
         jc pn_int_extra
         jmp pn_int_next
@@ -1508,15 +1716,63 @@ pn_point:
 pn_frac_loop:
         mov al,[es:si]
         cmp al,0x30
-        jb pn_convert
+        jb pn_maybe_e
         cmp al,0x39
-        ja pn_convert
+        ja pn_maybe_e
         call pn_take
         jc pn_frac_next
         dec word [es:num_e10]
 pn_frac_next:
         inc si
         jmp pn_frac_loop
+pn_maybe_e:
+        cmp byte [es:num_digits],0
+        je pn_bad               ; a bare . is not zero any more
+        cmp byte [es:si],'E'
+        jne pn_convert
+        inc si
+        mov byte [es:num_esign],0
+        cmp byte [es:si],'-'
+        jne pn_e_plus
+        mov byte [es:num_esign],1
+        inc si
+        jmp pn_e_digits
+pn_e_plus:
+        cmp byte [es:si],'+'
+        jne pn_e_digits
+        inc si
+pn_e_digits:
+        xor ax,ax               ; exponent, saturating
+        xor cx,cx               ; digits read
+pn_e_loop:
+        mov dl,[es:si]
+        cmp dl,'0'
+        jb pn_e_done
+        cmp dl,'9'
+        ja pn_e_done
+        inc cx
+        inc si
+        cmp ax,2000
+        jae pn_e_loop           ; big enough: eat, do not wrap
+        sub dl,'0'
+        xor dh,dh
+        push dx
+        mov bx,10
+        mul bx
+        pop dx
+        add ax,dx
+        jmp pn_e_loop
+pn_e_done:
+        jcxz pn_bad             ; 2E, 2E+, 2E- : no digits, ?
+        cmp byte [es:num_esign],0
+        je pn_e_add
+        neg ax
+pn_e_add:
+        add [es:num_e10],ax
+        jmp pn_convert
+pn_bad:
+        mov byte [es:fp_err],6
+        ret
 pn_convert:
         mov ax,[es:num_acc]
         or ax,[es:num_acc+2]
@@ -1575,6 +1831,7 @@ pn_ret:
 ; pn_take: accumulate the ASCII digit in AL into num_acc if the
 ; significant-digit budget (14) allows. CF=1 when the budget is spent.
 pn_take:
+        inc byte [es:num_digits]
         cmp byte [es:num_sig],14
         jae pn_take_full
         sub al,0x30
@@ -1775,6 +2032,10 @@ fp_report_error:
         je fp_err_dom
         cmp al,5
         je fp_err_var
+        cmp al,6
+        je fp_err_syn
+        cmp al,7
+        je fp_err_fun
         ret
 fp_err_ovf:
         mov si,ovf_msg
@@ -1790,6 +2051,12 @@ fp_err_dom:
         jmp fp_err_print
 fp_err_var:
         mov si,var_msg
+        jmp fp_err_print
+fp_err_syn:                     ; M6.4: syntax, the plain ?
+        mov si,err_msg
+        jmp fp_err_print
+fp_err_fun:                     ; M6.4: unknown F-name, CVIT's ?FUN
+        mov si,fun_msg
 fp_err_print:
         call puts
         mov byte [es:fp_err],0
@@ -1803,10 +2070,25 @@ store_line:
         mov byte [es:store_ok],1
         mov si,buffer
         call parse_line_number
+        cmp byte [es:ln_bad],0
+        je store_shape
+        jmp store_bad
+ store_shape:
         mov [es:line_temp],ax
         call skip_spaces
         cmp byte [es:si],0
         je store_delete
+        mov bx,si               ; M6.4: past 62 characters is
+        xor dx,dx               ; ?, not a quiet truncation;
+ store_len:                     ; the old line, if any, stands
+        cmp byte [es:bx],0
+        je store_fits
+        inc bx
+        inc dx
+        cmp dx,62
+        jbe store_len
+        jmp store_bad
+ store_fits:
         mov di,program
         mov cx,prog_records
 store_scan:
@@ -1842,6 +2124,11 @@ store_end:
         mov [es:di+2],dl
 store_done:
         ret
+store_bad:
+        mov byte [es:store_ok],0
+        mov si,err_msg
+        call puts
+        ret
 
 store_delete:
         mov di,program
@@ -1864,7 +2151,16 @@ sd_found:
 ; 2.50 is step 50 (key 250), and 1.1 (step 1) differs from 1.10
 ; (step 10). Key = group*100 + step. A bare group leaves
 ; ln_hasdot = 0 and key = group*100.
+; M6.4: ln_bad marks a number out of shape -- group past 255
+; (the DO frame holds a byte; the group saturates while
+; reading so 99999.10 cannot wrap into a real line), a point
+; with no step digits, a third step digit (1.123 used to store
+; the text "3 ..."), or key zero (0 and 0.00 are the empty
+; record, so 0 TYPE 1 used to vanish). Group 0 with a step
+; (0.10) still works. Callers decide what bad means: ? at the
+; keyboard, a stopped LOAD on tape.
 parse_line_number:
+        mov byte [es:ln_bad],0
         call skip_spaces
         xor ax,ax
 pln_group:
@@ -1873,6 +2169,8 @@ pln_group:
         jb pln_have_group
         cmp dl,'9'
         ja pln_have_group
+        cmp ax,1000
+        jae pln_gskip           ; saturate: eat, do not wrap
         sub dl,'0'
         xor dh,dh
         push dx
@@ -1880,6 +2178,7 @@ pln_group:
         mul bx
         pop dx
         add ax,dx
+ pln_gskip:
         inc si
         jmp pln_group
 pln_have_group:
@@ -1915,11 +2214,30 @@ pln_step:
         inc cx
         jmp pln_step
 pln_have_step:
+        test cx,cx
+        jnz pln_step_digits
+        mov byte [es:ln_bad],1  ; 1. with no step
+ pln_step_digits:
+        mov al,[es:si]
+        cmp al,'0'
+        jb pln_step_ok
+        cmp al,'9'
+        ja pln_step_ok
+        mov byte [es:ln_bad],1  ; a third step digit
+ pln_step_ok:
         mov ax,[es:ln_key]
         add ax,dx
         mov [es:ln_key],ax
 pln_done:
+        cmp word [es:ln_group],255
+        jbe pln_range_ok
+        mov byte [es:ln_bad],1
+ pln_range_ok:
         mov ax,[es:ln_key]
+        test ax,ax
+        jnz pln_ret
+        mov byte [es:ln_bad],1  ; key zero is the empty record
+ pln_ret:
         ret
 
 ; Execute all stored lines in increasing line-number order.
@@ -2049,9 +2367,7 @@ execute_comment:
                                 ; returning IS skipping it -- direct,
                                 ; stored, DO group, FOR body alike)
 execute_error:
-        mov si,err_msg
-        call puts
-        ret
+        jmp do_error            ; unknown letter: ?, and abort
 
 ; skip_cmdword: advance SI past the A-Z command word at [es:si].
 skip_cmdword:
@@ -2087,6 +2403,11 @@ do_ask:
         jnz ask_copy
         mov si,ask_line
         call skip_cmdword
+        call skip_spaces
+        cmp byte [es:si],0
+        jne ask_have
+        jmp do_error            ; M6.4: bare ASK asks nothing: ?
+ ask_have:
         mov byte [es:ask_str],0
  ask_loop:
         call skip_spaces
@@ -2103,7 +2424,9 @@ do_ask:
  ask_sloop:
         mov al,[es:si]
         test al,al
-        jz ask_sdone
+        jnz ask_schar
+        jmp do_error            ; unterminated prompt string
+ ask_schar:
         cmp al,'"'
         je ask_sclose
         call putc
@@ -2136,6 +2459,10 @@ do_ask:
         call parse_expr
         cmp byte [es:fp_err],0
         jne ask_fp_error
+        call check_eol          ; M6.4: an answer is one
+        jnc ask_store           ; expression, whole line;
+        jmp do_error            ; 7 GARBAGE stores nothing
+ ask_store:
         mov bx,[es:ask_var]
         mov ax,[es:fp_a]
         mov [es:bx],ax
@@ -2160,7 +2487,10 @@ do_goto:
         call skip_spaces
         cmp byte [es:si],0
         je dg_run
-        call parse_line_number
+        call parse_line_arg     ; M6.4: GO XYZ used to jump to
+        jnc dg_jump             ; line -1 and say nothing
+        jmp do_error
+ dg_jump:
         dec ax
         mov [es:current_line],ax
         ret
@@ -2177,7 +2507,10 @@ dg_run:
 do_do:
         mov si,buffer
         call skip_cmdword
-        call parse_line_number
+        call parse_line_arg     ; M6.4: DO alone / DO 1.10 XYZ: ?
+        jnc dd_have
+        jmp do_error
+ dd_have:
         mov bl,[es:call_depth]
         cmp bl,8
         jb tr_p1            ; 8086 trampoline: jae do_error is out of short range
@@ -2252,17 +2585,29 @@ dd_go:
         call execute_buffer
         jmp dd_loop
 dd_implicit:
-        call do_return
+        call return_core        ; buffer holds the last line run,
 dd_done:
         pop ax
         pop bp
         ret
+; The plain ?, one door (M6.4): it aborts a running program
+; like every fp_err always has. Before, a ? in a stored line
+; printed and execution carried on into the next line, which
+; is a silent wrong answer with a question mark on it.
 do_error:
         mov si,err_msg
         call puts
+        mov byte [es:program_abort],1
         ret
 
 do_return:
+        mov si,buffer
+        call skip_cmdword
+        call check_eol
+        jnc dr_ok
+        jmp do_error
+ dr_ok:                         ; not a RETURN: only the typed
+return_core:                    ; statement validates its line
         cmp byte [es:call_depth],0
         je do_error
         dec byte [es:call_depth]
@@ -2274,6 +2619,12 @@ do_return:
         ret
 
 do_quit:
+        mov si,buffer
+        call skip_cmdword
+        call check_eol
+        jnc dq_ok
+        jmp do_error            ; QUIT XYZ: ?, which aborts anyway
+ dq_ok:
         mov byte [es:program_abort],1
         ret
 
@@ -2284,14 +2635,20 @@ do_if:
         cmp byte [es:fp_err],0
         jne if_fp_error
         call skip_spaces
+        cmp byte [es:si],','
+        je if_shape
+        jmp do_error            ; M6.4: the comma is the shape.
+ if_shape:                      ; DEC three-way IF (X) 1.1,1.2,1.3
+        inc si                  ; has no comma there, so it is ?
+        call skip_spaces       ; now instead of a silent no-op;
+        cmp byte [es:si],0      ; building it is a later ruling.
+        jne if_have             ; IF (1),1.10 reaches the
+        jmp do_error            ; dispatcher as a digit: ? too.
+ if_have:
         mov al,[es:fp_a]
         or al,[es:fp_a+1]
         or al,[es:fp_a+2]
-        je do_if_done
-        cmp byte [es:si],','
-        jne do_if_done
-        inc si
-        call skip_spaces
+        je do_if_done           ; false body unread: see docs
         mov di,buffer
 if_copy:
         mov al,[es:si]
@@ -2441,9 +2798,14 @@ tr_e5:
         mov [es:di+8],ax
 for_args_done:
         call skip_spaces
-        cmp byte [es:si],0
-        jne tr_e6
-        jmp for_done
+        cmp byte [es:si],';'
+        jne fa_body
+        inc si                  ; M6.4: FOR I=1,3;TYPE I, the
+        call skip_spaces       ; CVIT/DEC spelling; the plain
+ fa_body:                       ; space form works as always. A
+        cmp byte [es:si],0      ; further ; in the body is the
+        jne tr_e6               ; body statement's own ? (full
+        jmp for_hdr_error       ; semicolons are a later ruling)
 tr_e6:
         call for_body_top
 for_copy:
@@ -2545,7 +2907,10 @@ wp_word_done:
         call skip_spaces
         cmp byte [es:si],0
         je wp_all
-        call parse_line_number
+        call parse_line_arg     ; M6.4: whole line or ?
+        jnc wp_have
+        jmp do_error
+ wp_have:
         cmp byte [es:ln_hasdot],0
         je wp_group
         mov byte [es:w_mode],2
@@ -2674,7 +3039,10 @@ ep_word_done:
         call skip_spaces
         cmp byte [es:si],0
         je ep_all
-        call parse_line_number
+        call parse_line_arg     ; M6.4: whole line or ?
+        jnc ep_have
+        jmp do_error
+ ep_have:
         mov di,program
         mov cx,prog_records
 ep_scan:
@@ -2753,7 +3121,10 @@ library_save:
         call skip_spaces
         cmp byte [es:si],0
         je ls_all
-        call parse_line_number
+        call parse_line_arg     ; M6.4: whole line or ?
+        jnc ls_have
+        jmp do_error
+ ls_have:
         cmp byte [es:ln_hasdot],0
         je ls_group
         mov byte [es:w_mode],2
@@ -2895,6 +3266,11 @@ ptp_wait:
         ret
 
 library_load:
+        call skip_cmdword       ; step past LOAD (or just L)
+        call check_eol
+        jnc ll_ok
+        jmp do_error            ; M6.4: LIBRARY LOAD XYZ is ?
+ ll_ok:
         in al,0x10              ; PTR status: bit 1 = mounted
         test al,0x02
         jnz ll_mounted
@@ -2938,6 +3314,12 @@ ll_have_line:
         ja ll_line
         mov si,buffer
         call parse_line_number
+        cmp byte [es:ln_bad],0
+        je ll_shape
+        mov si,err_msg          ; M6.4: a bad line number on
+        call puts               ; tape stops the LOAD loudly
+        jmp ll_done             ; (9999.10 used to index the
+ ll_shape:                      ; seen-bitmap into other RAM)
         mov ax,[es:ln_group]
         mov bx,ax
         mov cl,3
@@ -3034,6 +3416,7 @@ ovf_msg:  db '?OVF',0x0D,0x0A,0
 unf_msg:  db '?UNF',0x0D,0x0A,0
 dom_msg:  db '?DOM',0x0D,0x0A,0
 var_msg:  db '?VAR',0x0D,0x0A,0
+fun_msg:  db '?FUN',0x0D,0x0A,0
 saved_msg:  db ' LINES SAVED',0x0D,0x0A,0
 loaded_msg: db ' LINES LOADED',0x0D,0x0A,0
 
@@ -3054,11 +3437,24 @@ fn_names: db 'ABS','SQT','SIN','COS','ATN','EXP','LOG','ITR','SGN','RAN'
 sin_divs: dw 6,20,42,72,110,156
 cos_divs: dw 2,12,30,56,90,132
 
-; factor_try_func: SI -> 'F' in the input. If the next three letters
-; name a function and '(' follows, evaluate FNAME(expr) into fp_a and
-; return with SI past ')'. Otherwise fall through to the variable
-; path (a plain variable F, possibly followed by other letters).
+; factor_try_func: SI -> 'F' in the input. M6.4 rule, adapted
+; from CVIT (F plus two or more letters and a ( routes to its
+; function table and validates, ?FUN on a miss): Ruddy's names
+; are three letters, so a letter right after the F is a function
+; attempt, full stop -- it must name a known function with (
+; hard against it, or it is ?FUN (fp_err 7). FZZZ(2), FAB(2),
+; FABSX(2) and FABS (2) are all ?FUN; the M6.2 battery check
+; that pinned FZZZ(2) as variable F pinned the bug. No letter
+; after the F is the variable: F, F(2), F+1 as always. A missing
+; ) is ?, and FRAN() -- the one empty argument in the language,
+; which used to ride on a bare ) parsing as a silent zero -- is
+; special-cased here, spaces included; FABS() is ?.
 factor_try_func:
+        mov al,[es:si+1]
+        cmp al,'A'
+        jb ftf_var
+        cmp al,'Z'
+        ja ftf_var
         xor dx,dx
 ftf_loop:
         mov bx,dx
@@ -3075,15 +3471,32 @@ ftf_loop:
         cmp al,[bx+2]
         jne ftf_next
         cmp byte [es:si+4],'('
-        jne ftf_var
+        jne ftf_fun
         add si,5
+        call skip_spaces
+        cmp byte [es:si],')'
+        jne ftf_arg
+        cmp dx,9
+        jne ftf_arg             ; only FRAN takes no argument;
+        inc si                  ; FABS() falls into the parser
+        xor ax,ax               ; and earns its ? there
+        mov [es:fp_a],ax
+        mov [es:fp_a+2],ax
+        mov [es:fn_id],dl
+        jmp ftf_call
+ ftf_arg:
         push dx
         call parse_expr
         pop dx
         mov [es:fn_id],dl
+        cmp byte [es:fp_err],0
+        jne ftf_call
         call skip_spaces
         cmp byte [es:si],')'
-        jne ftf_call
+        je ftf_closed
+        mov byte [es:fp_err],6  ; FABS(2 and FABS(2] are ?
+        jmp ftf_call
+ ftf_closed:
         inc si
 ftf_call:
         cmp byte [es:fp_err],0
@@ -3134,7 +3547,10 @@ ftf_next:
         jae tr_p3            ; 8086 trampoline: jb ftf_loop is out of short range
         jmp ftf_loop
 tr_p3:
-        jmp ftf_var
+        jmp ftf_fun
+ftf_fun:
+        mov byte [es:fp_err],7
+        ret
 ftf_var:
         mov al,'F'
         jmp factor_var_real
@@ -3973,6 +4389,7 @@ pr_frac      equ 0x030B         ; printer scratch: fractional digits
 pr_sign      equ 0x030C         ; printer scratch: sign
 pr_intf      equ 0x030D         ; printer scratch: integer field width
 pr_need      equ 0x030E         ; printer scratch: integer digits needed
+type_bang    equ 0x030F         ; byte; TYPE: 1 last item !/$, 2 last item #
 ask_line     equ 0x0400         ; 256 bytes; ASK line copy (readline eats buffer)
 prog_records equ 256
 prog_recsize equ 68
@@ -4012,6 +4429,8 @@ num_acc      equ 0x2310
 num_e10      equ 0x2316
 num_started  equ 0x2318
 num_sig      equ 0x2319
+num_digits   equ 0x231A         ; byte; mantissa digits seen (M6.4)
+num_esign    equ 0x231B         ; byte; E exponent sign (M6.4)
 fp_ten       equ 0x2320
 fn_x         equ 0x2330
 fn_y         equ 0x2334
@@ -4032,6 +4451,7 @@ sq_cnt       equ 0x2368
 ln_key       equ 0x2380
 ln_group     equ 0x2382
 ln_hasdot    equ 0x2384
+ln_bad       equ 0x2385         ; byte; line number out of shape (M6.4)
 call_grp     equ 0x2386
 call_kind    equ 0x238E
 w_mode       equ 0x2396

@@ -773,10 +773,13 @@ if (args.Length > 1)
     string abortRun = Eval("GO");
     Check(abortRun.Contains("?DIV0") && !abortRun.Contains("99.0000"),
         "M6.2 power error aborts a running program");
-    // Unknown F-names keep their old behaviour: variable F, the
-    // rest of the word unread. Not new, just pinned.
+    // Unknown F-names: M6.2 pinned the old behaviour (variable
+    // F, rest unread); M6.4 ruled that a silent wrong answer, so
+    // the pin now holds CVIT's ?FUN. The old expectation was the
+    // bug, not a contract.
     Eval("SET F=3");
-    CheckFn("FZZZ(2)", 3);
+    Check(Eval("TYPE FZZZ(2)").Contains("?FUN"),
+        "M6.4 FZZZ(2) is ?FUN, not variable F (M6.2 pin updated)");
     Eval("SET F(2)=7");
     CheckFn("F(2)+FITR(2.9)+FSGN(-1)", 8);
 
@@ -904,6 +907,175 @@ if (args.Length > 1)
     RunUntilPrompt();
     Check(Eval("TYPE 3.5").Contains("\r\n3.5000\r\n"),
         "M6.3 BOOT restores bare legacy, not DEC %8.04");
+
+    // --- M6.4: no silent wrong answers (Randall's choice over
+    // full semicolons + three-way IF). Roots: an unknown factor
+    // was zero, trailing text was unread, and a ? did not abort
+    // a running program. RAM was just cleared above: empty pool,
+    // legacy format, FRAN unseeded.
+    string Out(string cmd)
+    {
+        string r = Eval(cmd);
+        int i = r.IndexOf('\n');
+        return i >= 0 ? r.Substring(i + 1) : r; // past the echo
+    }
+    bool Err(string cmd) => Out(cmd).Contains("?");
+    // TYPE $: empty, then creation order, subscripts, format.
+    Check(Out("TYPE $") == "\r\n* ", "M6.4 TYPE $ on an empty pool prints nothing");
+    Eval("SET X=1");
+    Eval("SET X(3)=9");
+    Eval("SET X(-3)=99");
+    Eval("SET A=2.5");
+    Check(Out("TYPE $") == "X=1.0000\r\nX(3)=9.0000\r\nX(-3)=99.0000\r\nA=2.5000\r\n* ",
+        "M6.4 TYPE $ dumps the pool in creation order, negative subscript and all");
+    Check(Out("TYPE $,7").EndsWith("A=2.5000\r\n7.0000\r\n* "),
+        "M6.4 $ is an ordinary TYPE item");
+    Check(Out("TYPE %6.02,$").Contains("X=    1.00\r\n"),
+        "M6.4 TYPE $ values use the retained % format");
+    Eval("TYPE %0");
+    // FRAN() survived the death of the silent zero factor, cold
+    // sequence exact; FABS() did not.
+    Check(Out("TYPE FRAN()").Contains("0.3166"), "M6.4 FRAN() empty parens, cold value");
+    Check(Out("TYPE FRAN( )").Contains("0.8757"), "M6.4 FRAN( ) with spaces");
+    Check(Err("TYPE FABS()"), "M6.4 FABS() is ?, only FRAN takes no argument");
+    // E literals, and E the variable.
+    CheckFn("1E2", 100);
+    CheckFn("6.02E2", 602);
+    CheckFn(".5E2", 50);
+    CheckFn("1E+3", 1000);
+    CheckFn("15E-1", 1.5);
+    CheckFn("1E-3", 0.001);
+    CheckFn("2.5E2+50", 300);
+    CheckFn("0E999", 0);
+    Eval("SET E=5");
+    CheckFn("E", 5);
+    CheckFn("2*E", 10);
+    Check(Err("TYPE 2E") && Err("TYPE 2E+") && Err("TYPE 1E2E3"),
+        "M6.4 2E / 2E+ / 1E2E3 are ?, E after digits is the exponent");
+    Check(Out("TYPE 1E999").Contains("?OVF") && Out("TYPE 1E9999").Contains("?OVF"),
+        "M6.4 huge E exponent is ?OVF, no hang, no wrap");
+    Check(Out("TYPE 1E-999").Contains("?UNF"), "M6.4 1E-999 is ?UNF");
+    // ! and # as items, byte-exact; the old ,! unchanged.
+    Check(Out("TYPE 1,!") == "1.0000\r\n* ", "M6.4 TYPE 1,! byte-for-byte what it always was");
+    Check(Out("TYPE !") == "\r\n* ", "M6.4 TYPE ! is one blank line");
+    Check(Out("TYPE !!!!") == "\r\n\r\n\r\n\r\n* ", "M6.4 !!!! is four");
+    Check(Out("TYPE 1!,2") == "1.0000\r\n2.0000\r\n* ", "M6.4 TYPE 1!,2 keeps the 2");
+    Check(Out("TYPE 1#,2") == "1.0000\r2.0000\r\n* ", "M6.4 # is CR alone, overprint");
+    Check(Out("TYPE \"A\",!,\"B\"") == "A\r\nB\r\n* ", "M6.4 ! between strings");
+    Check(Out("FOR I=1,3;TYPE I,!") == "1.0000\r\n2.0000\r\n3.0000\r\n* ",
+        "M6.4 FOR semicolon body, ,! inside it");
+    // Brackets: matched, nested, mixed; mismatched is ?.
+    CheckFn("[1+2]*<3+1>", 12);
+    CheckFn("([<2>]+3)", 5);
+    CheckFn("FABS([0-3])", 3);
+    CheckFn("-[2]^2", -4);
+    Check(Err("TYPE [1+2)") && Err("TYPE <1+2]") && Err("TYPE [1+2") && Err("TYPE X[2]"),
+        "M6.4 mismatched/missing brackets and X[2] are ? (subscripts stay ())");
+    // ?FUN and the variable F beside it.
+    Eval("SET F=3");
+    Eval("SET F(2)=7");
+    Check(Out("TYPE FAB(2)").Contains("?FUN") && Out("TYPE FABSX(2)").Contains("?FUN")
+        && Out("TYPE FABS (2)").Contains("?FUN"),
+        "M6.4 FAB / FABSX / FABS (2) are ?FUN");
+    CheckFn("F+F(2)+FABS(-2)", 12);
+
+    // Semicolons: FOR's body separator only. Everywhere else the
+    // rest of the line is ?, never dropped, and nothing stores.
+    Check(Ordered(Eval("FOR I=1,1,3; TYPE I"), "1.0000", "2.0000", "3.0000"),
+        "M6.4 FOR three args, semicolon and space");
+    Eval("SET C=0");
+    Eval("FOR I=1,2;FOR J=1,2;SET C=C+1");
+    CheckFn("C", 4);
+    Eval("SET A=41");
+    Check(Err("SET A=1;TYPE A"), "M6.4 SET A=1;TYPE A is ?, full semicolons not built");
+    CheckFn("A", 41);
+    Check(Err("FOR I=1,3;SET A=I;TYPE A"), "M6.4 a second ; in a FOR body is the body's ?");
+    Check(Err("FOR I=1,3") && Err("FOR I=1,3;"), "M6.4 FOR with no body is ?");
+    // DEC three-way IF is distinguishable by the missing comma,
+    // and is ? before the value is even consulted.
+    Check(Err("IF (1) 1.1,1.2,1.3") && Err("IF (0) 1.1,1.2,1.3") && Err("IF (-1) 1.1,1.2,1.3"),
+        "M6.4 DEC three-way IF is ?, not a silent no-op");
+    Check(Err("IF (1) TYPE 5") && Err("IF (1),") && Err("IF (1),1.10"),
+        "M6.4 IF without comma / body, and IF (1),1.10, are ?");
+    Check(Out("IF (0), TYPE 6") == "* ", "M6.4 false IF still skips quietly");
+    // The sweep: every one of these used to print or store
+    // something plausible, or nothing at all.
+    string[] loud = {
+        "TYPE 1.2.3", "TYPE 12A", "TYPE 2**3", "TYPE 2+*3", "TYPE 2+",
+        "SET A=", "SET A 5", "SET 1=5", "TYPE (1+2))", "TYPE 1 2",
+        "TYPE \"OPEN", "TYPE .", "TYPE +5", "TYPE 2(3)", "TYPE X(2",
+        "TYPE FABS(2", "TYPE ]", "TYPE 1,;2", "TYPE 1;TYPE 2", "XYZ",
+        "GO XYZ", "GO 1.10 XYZ", "DO", "DO 1.10 XYZ", "WRITE XYZ",
+        "WRITE 1 XYZ", "ERASE 1 XYZ", "LIBRARY LOAD XYZ", "LIBRARY SAVE 1 XYZ",
+        "LIBRARY FROB", "RETURN XYZ", "QUIT XYZ", "ASK", "ASK !",
+        "FOR I=1 3 TYPE I", "1.123 TYPE 1", "0 TYPE 1", "0.00 TYPE 1",
+        "999.10 TYPE 1", "1. TYPE 1", "TYPE %6.02;5",
+    };
+    var quiet = new List<string>();
+    foreach (string cmd in loud) if (!Err(cmd)) quiet.Add(cmd);
+    Check(quiet.Count == 0,
+        $"M6.4 sweep: {loud.Length} silent cases are all loud" + (quiet.Count > 0 ? " (still quiet: " + string.Join(" | ", quiet) + ")" : ""));
+    Eval("TYPE %0"); // the sweep's %6.02;5 retained its format before the ?
+    // ASK answers are one expression, whole line.
+    Eval("SET B=41");
+    Check(FeedOut("ASK B", "7 GARBAGE").Contains("\r\n?\r\n"),
+        "M6.4 ASK answer with trailing garbage is ?");
+    CheckFn("B", 41);
+    FeedOut("ASK B", "");
+    CheckFn("B", 41);
+    // Overlong stored lines: ? and nothing stored; 62 fits.
+    Eval("ERASE");
+    Check(Err("1.10 COMMENT " + new string('X', 60)), "M6.4 line past 62 characters is ?");
+    Check(!Eval("WRITE").Contains("COMMENT"), "M6.4 overlong line stored nothing");
+    Eval("1.10 COMMENT " + new string('X', 54));
+    Check(Eval("WRITE").Contains("1.10 COMMENT"), "M6.4 exactly 62 characters stores");
+    // A ? in a stored line aborts the program, like ?OVF always did.
+    Eval("ERASE");
+    Eval("1.10 TYPE 1,!");
+    Eval("1.20 SET A=1;TYPE 2");
+    Eval("1.30 TYPE 99,!");
+    string synAbort = Eval("GO");
+    Check(synAbort.Contains("?") && !synAbort.Contains("99.0000"),
+        "M6.4 syntax ? aborts a running program");
+    Eval("1.20 XYZ");
+    string unkAbort = Eval("GO");
+    Check(unkAbort.Contains("?") && !unkAbort.Contains("99.0000"),
+        "M6.4 unknown command aborts a running program");
+    Eval("1.20 TYPE FZZZ(2),!");
+    string funAbort = Eval("GO");
+    Check(funAbort.Contains("?FUN") && !funAbort.Contains("99.0000"),
+        "M6.4 ?FUN aborts a running program");
+    // A bad line number on tape stops the LOAD (it used to index
+    // the seen-bitmap into other RAM).
+    Eval("ERASE");
+    m.Ptr.Attach("bad.foc", System.Text.Encoding.ASCII.GetBytes("9999.10 SET A=1\r\n1.10 SET A=2\r\n"));
+    string badTape = Eval("LIBRARY LOAD");
+    Check(badTape.Contains("?") && badTape.Contains("0 LINES LOADED"),
+        "M6.4 bad line number on tape stops LOAD loudly");
+    m.Ptr.Detach();
+    // Good citizen: E literals, brackets, FOR ;, %, $ together.
+    Eval("ERASE");
+    Eval("1.10 FOR I=1,4;SET X(I)=[I+1]*1.5E1");
+    Eval("1.20 SET S=0");
+    Eval("1.30 FOR I=1,4;SET S=S+<X(I)>");
+    Eval("1.40 TYPE %8.02,S,!");
+    Eval("1.50 TYPE %0,$");
+    string citizen = Eval("GO");
+    Check(citizen.Contains("210.00") && citizen.Contains("S=210.0000") && citizen.Contains("X(4)=75.0000"),
+        "M6.4 E literals + brackets + FOR ; + % + $ in one program");
+
+    Check(Out("TYPE 1,,2,") == "1.0000 2.0000\r\n* ",
+        "M6.4 repeated/trailing TYPE commas eaten, CVIT manners");
+    Check(!Err("COMMENT SEMICOLONS; AND [BRACKETS) ARE FINE HERE"),
+        "M6.4 COMMENT still owns its whole line");
+    Check(Ordered(Eval("IF (1),FOR I=1,2;TYPE I"), "1.0000", "2.0000"),
+        "M6.4 FOR ; body inside an IF body");
+    Eval("ERASE");
+    Eval("255.99 TYPE 1,!");
+    Eval("0.10 TYPE 2,!");
+    Check(Eval("WRITE").Contains("255.99") && Eval("WRITE 0.10").Contains("0.10"),
+        "M6.4 group 255 and 0.10 are in shape");
+    Check(Out("TYPE 1E30/1E28").Contains("100.0000"), "M6.4 E literals at range");
 }
 
 

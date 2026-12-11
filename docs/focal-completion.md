@@ -237,7 +237,111 @@ So M6.4 is not acceptance-only if Randall wants the silent
 wrong answers gone: E literals, !/# items, and the FOR ';'
 are cheap; IF form and full semicolons are rulings.
 
-### M6.4 -- acceptance
+### M6.4 -- no silent wrong answers (done 2026-12-11, uncommitted)
+
+Ruling, Randall: this over full semicolons + three-way IF.
+Principle: everything typed is either right or errors loudly.
+The two roots from the audit are fixed, plus a third found on
+the way in:
+
+1. An unrecognized factor was zero. Now fp_err 6, the plain
+   `?`, through the ?OVF plumbing. FRAN() -- the one empty
+   argument, which rode on a bare `)` as zero -- is
+   special-cased in factor_try_func; FABS() is `?`.
+2. Trailing text was unread. check_eol / parse_line_arg:
+   SET (before storing), TYPE items, ASK answers, GO, DO,
+   RETURN, QUIT, WRITE, ERASE, LIBRARY SAVE/LOAD all consume
+   their whole line or say `?`. COMMENT, FOR/IF bodies and
+   strings own their rest-of-line legitimately; bodies are
+   statements and check themselves when they run, which is
+   why a second `;` in a FOR body is the body's own `?`.
+3. A `?` did not abort a running program (fp_err always did).
+   One do_error door now sets program_abort: unknown command,
+   syntax and shape errors stop the program. Found by
+   consequence: DO's implicit return called do_return with the
+   last line run still in the buffer, so validation split from
+   return_core.
+
+Instances, CVIT read first (h_type/h_ask/h_if in biscvit):
+
+- E literals: 6.02E2, 1E-3, 1E+3, .5E2 fold into num_e10;
+  ?OVF/?UNF are the scale loop's own, 0E999 is zero, the
+  exponent saturates so 1E9999 neither hangs nor wraps.
+  Flagged: E right after digits is ALWAYS the marker -- 2E
+  and 2E+ are `?`, 2*E and bare E are the variable. A bare
+  `.` and unary `+` are `?` too.
+- ! (CRLF) and # (CR) are TYPE items, CVIT's; h_ask has
+  neither, so ASK ! is `?`. CVIT prints no final CRLF; Ruddy
+  keeps its own, suppressed only when ! or $ was last, so
+  `TYPE 1,!` is byte-for-byte what it always was, `TYPE !` is
+  one blank line, `!!!!` four, `TYPE 1#,2` overprints. One
+  separator space per comma except around !/#/$; repeated and
+  trailing commas eaten (CVIT manners). Unterminated strings
+  are `?` after the text printed.
+- [], <> group with (), nested and mixed; flagged: a bracket
+  must close with its own kind ([1+2) is `?`), and subscripts
+  and calls stay () only -- X[2] is caught by the line check.
+- TYPE $ walks the pool in creation order, `X=1.0000`,
+  `X(3)=9.0000`, `X(-3)=99.0000`, retained % format, ordinary
+  item in a list, empty pool prints nothing. Reads create
+  entries (M6.1), so $ honestly shows touched zeros.
+- ?FUN (fp_err 7), adapted from CVIT's F+letters+( rule to
+  three-letter names: a letter right after F is a function
+  attempt and must match with `(` hard against it. FZZZ(2),
+  FAB(2), FABSX(2), FABS (2) are ?FUN; F, F(2), F+1 stand.
+  The M6.2 check pinning FZZZ(2)=F pinned the bug; updated.
+- FOR `;` body separator, with or without spaces, nested;
+  the space form unchanged; no body is `?` (was a quiet
+  one-assignment no-op).
+- Semicolons elsewhere are `?` and store nothing: SET A=1;TYPE
+  A leaves A alone. TYPE prints what preceded the `;`, then ?.
+- DEC three-way IF (X) 1.1,1.2,1.3 IS cleanly distinguishable:
+  Ruddy's shape is IF expr, statement, and the comma is now
+  required before the value is consulted, so three-way is `?`
+  for negative, zero and positive alike (was: silent no-op).
+  IF (1),1.10 hits the dispatcher as a digit: `?`. Not built.
+- Sweep, all loud now (41-case table in the battery): 1.2.3,
+  12A, 2**3, 2+*3, trailing operator, empty expression, SET
+  without =, stray ), TYPE 1 2, garbage after every handler,
+  ASK bare/garbage/empty answers, bad line numbers (group
+  past 255 with saturation, 1.123, 1., 0, 0.00; 0.10 and
+  255.99 fine), LIBRARY FROB. Two silent corruptions beyond
+  the brief: a stored line past 62 characters truncated
+  quietly (now `?`, old line stands), and 9999.10 on tape
+  indexed LOAD's seen-bitmap into other RAM (now `?`, LOAD
+  stops). Error surface flagged: plain `?` for syntax/shape,
+  ?FUN the only new message.
+
+Residual silent cases, named honestly:
+
+- Command words: first-letter dispatch plus skip-the-word
+  means SETX, TYPEX, QUITX work as SET/TYPE/QUIT, and any
+  C-word is a comment. That is the abbreviation dialect
+  itself; catching misspellings wants a word table and a
+  ruling on which prefixes are legal.
+- A false IF body is shape-checked only: IF (0),XYZ is quiet
+  until the day it runs. Same for garbage in a stored line
+  that never executes, and a FOR body when... (FOR always
+  runs its body at least once here, even step 0 or an empty
+  range, so bodies do get checked -- pre-existing semantics,
+  flagged, not changed).
+- Direct GO with a line number sets current_line and returns
+  to the prompt without running; GO/DO to a line that does
+  not exist fall to the next line or the end, quietly.
+  WRITE and LIBRARY SAVE inside a program clobber current_line
+  (pre-existing). These are flow semantics, not parsing;
+  they want a ruling, not a side effect.
+- Partial output before a `?`: TYPE items before the error
+  printed, a % format before trailing garbage is retained,
+  ASK variables before a bad answer stored. SET is atomic.
+- readline drops characters past 250 in one direct line;
+  ASK "prompt" with no variable just prints the prompt.
+
+Battery 276 -> 336 PASS / 0 FAIL on quack (one check updated:
+FZZZ); ROM 65,536 bytes, rebuild byte-identical, zero 0F 8x
+in the listing, cpu 8086 standing guard.
+
+### M6.5 -- acceptance, and what is left to rule
 
 - A table/array program V0.5 could not write at all.
 - Calendar-style `FITR` work (after M6.2), dullboy, and the
@@ -245,6 +349,19 @@ are cheap; IF form and full semicolons are rulings.
 - Docs brought current (`docs/focal.md` still describes V0.5
   limits), and the banner version bump is Randall's decision,
   not a side effect of a milestone.
+- If wanted, full semicolons + DEC three-way IF, estimated
+  from M6.4's insides: three-way is the small half (the shape
+  is already distinguished at the comma; parse up to three
+  line numbers CVIT-style and set current_line, plus a ruling
+  on missing targets and direct mode). Full semicolons are
+  the real work: every handler assumes the whole buffer, and
+  M6.4's check_eol sites are exactly the seams -- each becomes
+  "end of statement: 0 or ;", execute_buffer gains a loop that
+  re-dispatches the remainder, and FOR/IF/COMMENT/string/ASK
+  (readline eats the buffer; ask_line is the precedent) each
+  need their boundary argued. A milestone of its own, roughly
+  M6.4-sized, mostly boundary tests. E format still wants the
+  manual page and the DEC-vs-CVIT pick; banner still Randall's.
 
 ## Open questions for Randall
 
