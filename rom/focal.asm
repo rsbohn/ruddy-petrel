@@ -110,8 +110,14 @@ set_error:
         call puts
         ret
 
-; TYPE [expression|string][,...][,!]: a double-quoted item is
-; printed literally, FOCAL style; other items are expressions.
+; TYPE [item][,...][,!]: an item is a double-quoted string
+; (printed literally, FOCAL style), a % format spec (M6.3,
+; below), or an expression.  A format spec prints nothing
+; itself, so its comma prints no separator space either, and
+; a bare format line (TYPE %6.02) prints no blank line -- it
+; just changes the retained format, as DEC samples use it.
+; The comma after a format is optional (DEC samples show both
+; TYPE %6.01,A and T %1.0 FSGN(2.78)).
  do_type:
         mov si,buffer
         call skip_cmdword
@@ -121,6 +127,10 @@ set_error:
         je type_done
         cmp byte [es:si],'"'
         je tr_ts
+        cmp byte [es:si],'%'
+        jne type_expr
+        jmp type_format
+ type_expr:
         call parse_expr
         cmp byte [es:fp_err],0
         jne type_error
@@ -149,6 +159,25 @@ set_error:
         ret
 tr_ts:
         jmp type_string
+ type_format:
+        call parse_format
+        jnc tf_ok
+        jmp do_error
+ tf_ok:
+        call skip_spaces
+        cmp byte [es:si],0
+        jne tf_1
+        ret                     ; bare format change: no output
+ tf_1:
+        cmp byte [es:si],','
+        jne tf_next
+        inc si
+        call skip_spaces
+        cmp byte [es:si],'!'
+        jne tf_next
+        jmp type_newline
+ tf_next:
+        jmp type_next
  type_string:
         inc si
  ts_loop:
@@ -165,6 +194,79 @@ tr_ts:
  ts_done:
         inc si
         jmp type_join
+
+; parse_format: SI at '%' -> retained format state, CF=1 if bad.
+; DEC (1968 manual, DEC-08-AJAB-D): %x.yz, x = TOTAL digits
+; output, yz = digits right of the point (written two digits,
+; %8.04; %1.0 also seen, so one digit is fine), x <= 19,
+; leading zeros as spaces, trailing zeros included, format
+; retained until changed, Xs when the number is wider than
+; the field (Tech Specs).  Ruddy one flagged addition: %0
+; restores the bare legacy format (unbounded integer part,
+; four fractional digits) that is the power-on default -- the
+; default itself does NOT become DEC padded %8.04, because
+; every program and battery check before M6.3 relies on bare
+; output.  Randall to ratify the %0 spelling.  % alone (DEC
+; E format) is bad here for now; see docs/focal-completion.md.
+parse_format:
+        inc si                  ; past the %
+        call fmt_int
+        test di,di
+        jz fmt_bad              ; % alone: E format, not yet
+        push ax
+        xor bx,bx               ; fractional digits, if a point
+        cmp byte [es:si],'.'
+        jne fmt_have
+        inc si
+        call fmt_int
+        mov bx,ax
+ fmt_have:
+        pop ax
+        test ax,ax
+        jnz fmt_field
+        mov byte [es:fmt_total],0       ; %0: bare legacy again
+        clc
+        ret
+ fmt_field:
+        cmp ax,19
+        ja fmt_bad
+        cmp bx,ax
+        ja fmt_bad              ; more fractional than total
+        mov [es:fmt_total],al
+        mov ax,bx
+        mov [es:fmt_frac],al
+        clc
+        ret
+ fmt_bad:
+        stc
+        ret
+
+; fmt_int: unsigned decimal at [es:si] -> AX (saturating past
+; 100, so a huge field is simply bad), DI = digits read.
+fmt_int:
+        xor ax,ax
+        xor di,di
+ fmt_i_loop:
+        mov cl,[es:si]
+        cmp cl,'0'
+        jb fmt_i_done
+        cmp cl,'9'
+        ja fmt_i_done
+        cmp ax,100
+        jae fmt_i_skip
+        push cx
+        mov bx,10
+        mul bx
+        pop cx
+        sub cl,'0'
+        xor ch,ch
+        add ax,cx
+ fmt_i_skip:
+        inc si
+        inc di
+        jmp fmt_i_loop
+ fmt_i_done:
+        ret
 
 ; Recursive descent parser. The value of an expression is left in fp_a
 ; (packed float) and SI advances through the input. On an arithmetic
@@ -562,19 +664,38 @@ fti_ovf:
         xor ax,ax
         ret
 
-; Print fp_a as a decimal with four fractional digits, rounded.
-; S = round(|value| * 10000) is computed exactly as a bignum in pr_arr,
-; then printed with the point four digits from the right.
-; |value| * 10000 = M * 625 * 2^(E+4).
+; Print fp_a in the retained format (M6.3).  Legacy (fmt_total
+; 0, the power-on and %0 state): bare, unbounded integer part,
+; four fractional digits, minus only -- exactly the pre-M6.3
+; surface.  DEC field mode (%x.yz): a sign column (space or
+; minus; Ruddy keeps minus-only, no DEC plus), x-yz integer
+; digits with leading zeros as spaces, the point if yz > 0,
+; yz fractional digits trailing zeros included, and X in
+; every digit position (point kept) when the rounded number
+; is wider than the field.  S = round(|value| * 10^yz) is
+; computed exactly as a bignum in pr_arr either way: magnitude
+; times 10^yz, then the binary exponent shift with a half-ulp
+; rounding add when shifting right, so a value that rounds UP
+; across a field boundary is decided by the rounded digits,
+; not discovered later.  SI is preserved: the old printer
+; clobbered it, so TYPE 1,2 quietly lost everything after the
+; first number (strings first happened to work; no check had
+; a number first).  Pinned in the battery now.
 print_number:
+        push si
+        push bp                 ; bignum helpers use BP=10; DO
+                                ; keeps its frame in BP
         mov bx,fp_a
         mov di,wa
         call fp_unpack
-        cmp byte [es:wa+8],0
-        je pn_positive
-        mov al,'-'
-        call putc
-pn_positive:
+        mov al,[es:wa+8]
+        mov [es:pr_sign],al
+        mov al,4
+        cmp byte [es:fmt_total],0
+        je pn_frac_n
+        mov al,[es:fmt_frac]
+ pn_frac_n:
+        mov [es:pr_frac],al
         mov di,pr_arr
         xor ax,ax
         mov cx,16
@@ -583,18 +704,21 @@ pn_zero:
         add di,2
         loop pn_zero
         mov ax,[es:wa]
-        mov bx,625
-        mul bx
         mov [es:pr_arr],ax
-        mov cx,dx
         mov ax,[es:wa+2]
-        mul bx
-        add ax,cx
-        adc dx,0
         mov [es:pr_arr+2],ax
-        mov [es:pr_arr+4],dx
+        mov ax,[es:wa+4]
+        mov [es:pr_arr+4],ax
+        xor cx,cx
+        mov cl,[es:pr_frac]
+        jcxz pn_shift
+pn_mul:
+        call pr_mul10
+        loop pn_mul
+ pn_shift:
         mov ax,[es:wa+6]
-        add ax,4
+        test ax,ax              ; mov sets no flags; the old
+                                ; add ax,4 did, by accident
         jns pn_shift_left
         neg ax
         push ax
@@ -634,18 +758,30 @@ pn_gen:
         call pr_iszero
         je pn_print
         call pr_div10
+        cmp byte [es:pr_cnt],64 ; pr_dig room; count stays true
+        jae pn_nostore          ; (a huge field-mode value is Xs)
         mov [es:di],al
         inc di
+ pn_nostore:
         inc byte [es:pr_cnt]
         jmp pn_gen
 pn_print:
+        cmp byte [es:fmt_total],0
+        je pn_legacy
+        jmp pn_field
+pn_legacy:
+        cmp byte [es:pr_sign],0
+        je pn_lpos
+        mov al,'-'
+        call putc
+ pn_lpos:
         cmp byte [es:pr_cnt],0
         jne pn_have
         mov al,'0'
         call putc
         mov si,fraction
         call puts
-        ret
+        jmp pr_ret
 pn_have:
         cmp byte [es:pr_cnt],4
         jbe pn_small
@@ -663,7 +799,7 @@ pn_int:
         ja pn_int
         mov al,'.'
         call putc
-        jmp pn_frac
+        jmp pn_fracd
 pn_small:
         mov al,'0'
         call putc
@@ -691,14 +827,140 @@ pn_fd:
         dec si
         cmp si,pr_dig
         jae pn_fd
-        ret
-pn_frac:
+        jmp pr_ret
+pn_fracd:
         mov al,[es:si]
         add al,'0'
         call putc
         dec si
         cmp si,pr_dig
-        jae pn_frac
+        jae pn_fracd
+pr_ret:
+        pop bp
+        pop si
+        ret
+
+; DEC field mode.  pr_need = integer digits the rounded value
+; actually needs (0 below 1); pr_intf = x-yz positions for them.
+pn_field:
+        mov al,[es:fmt_total]
+        sub al,[es:pr_frac]
+        mov [es:pr_intf],al
+        mov byte [es:pr_need],0
+        mov al,[es:pr_cnt]
+        cmp al,[es:pr_frac]
+        jbe pf_sign
+        sub al,[es:pr_frac]
+        mov [es:pr_need],al
+ pf_sign:
+        mov al,' '
+        cmp byte [es:pr_sign],0
+        je pf_sp
+        mov al,'-'
+ pf_sp:
+        call putc
+        mov al,[es:pr_need]
+        cmp al,[es:pr_intf]
+        jbe pf_fits
+        xor cx,cx               ; wider than the field: Xs, DEC style
+        mov cl,[es:pr_intf]
+        mov al,'X'
+        call pr_repeat
+        cmp byte [es:pr_frac],0
+        je pf_over_done
+        mov al,'.'
+        call putc
+        xor cx,cx
+        mov cl,[es:pr_frac]
+        mov al,'X'
+        call pr_repeat
+ pf_over_done:
+        jmp pr_ret
+ pf_fits:
+        mov al,[es:pr_intf]
+        sub al,[es:pr_need]
+        cmp byte [es:pr_need],0
+        jne pf_pad
+        cmp byte [es:pr_intf],0
+        je pf_pad
+        dec al                  ; the printed zero below the point
+ pf_pad:
+        xor cx,cx
+        mov cl,al
+        mov al,' '
+        call pr_repeat
+        cmp byte [es:pr_intf],0
+        je pf_fracpart
+        cmp byte [es:pr_need],0
+        jne pf_intdigits
+        mov al,'0'
+        call putc
+        jmp pf_fracpart
+ pf_intdigits:
+        xor ax,ax
+        mov al,[es:pr_cnt]
+        dec ax
+        mov si,pr_dig
+        add si,ax
+        xor cx,cx
+        mov cl,[es:pr_need]
+ pf_id:
+        mov al,[es:si]
+        add al,'0'
+        call putc
+        dec si
+        loop pf_id
+ pf_fracpart:
+        cmp byte [es:pr_frac],0
+        jne pf_point
+        jmp pr_ret
+ pf_point:
+        mov al,'.'
+        call putc
+        xor bx,bx
+        mov bl,[es:pr_frac]
+        dec bx                  ; digit index, high to low
+ pf_fd:
+        xor al,al
+        cmp bl,[es:pr_cnt]
+        jae pf_fz               ; past the generated digits: zero
+        mov si,pr_dig
+        add si,bx
+        mov al,[es:si]
+ pf_fz:
+        add al,'0'
+        call putc
+        dec bx
+        jns pf_fd
+        jmp pr_ret
+
+; pr_repeat: AL, CX times (CX may be 0).  putc preserves AX.
+pr_repeat:
+        jcxz pr_r_done
+ pr_r_loop:
+        call putc
+        loop pr_r_loop
+ pr_r_done:
+        ret
+
+; pr_mul10: pr_arr *= 10 (32 bytes).  Preserves CX for the caller.
+pr_mul10:
+        push cx
+        mov di,pr_arr
+        mov cx,32
+        xor bx,bx               ; carry
+        mov bp,10
+ pr_m10_l:
+        mov al,[es:di]
+        xor ah,ah
+        mul bp
+        add ax,bx
+        mov [es:di],al
+        mov bl,ah
+        xor bh,bh
+        inc di
+        loop pr_m10_l
+        pop cx
         ret
 
 ; Bignum helpers for pr_arr (32 bytes, little-endian).
@@ -1775,9 +2037,17 @@ execute_erase:
         ret
 execute_library:
         cmp byte [es:buffer],'L'
-        jne execute_error
+        jne execute_comment
         call do_library
         ret
+execute_comment:
+        cmp byte [es:buffer],'C'
+        jne execute_error
+        ret                     ; COMMENT: rest of line ignored
+                                ; (CVIT h_comment skip_eol; here
+                                ; the line is the whole buffer, so
+                                ; returning IS skipping it -- direct,
+                                ; stored, DO group, FOR body alike)
 execute_error:
         mov si,err_msg
         call puts
@@ -1795,10 +2065,56 @@ skip_cmdword:
 scw_done:
         ret
 
+; ASK prompt strings and variables, CVIT h_ask shape (M6.3).
+; Commas optional everywhere -- DEC comma-less A "YEAR "Y and
+; ASK "YEAR ",Y both work.  A string suppresses the default
+; prompt for the next variable; with no string the prompt is
+; the old '? ' (CVIT types ':'; bare ASK X behaves exactly as
+; it always has).  Each variable reads its own line and parses
+; an EXPRESSION, as before, so answering 2+3 still works;
+; targets go through var_ref, so subscripts work.  The ASK line
+; is copied to ask_line first: readline overwrites buffer,
+; which is why the old ASK could only ever ask once.
 do_ask:
         mov si,buffer
+        mov di,ask_line
+ ask_copy:
+        mov al,[es:si]
+        mov [es:di],al
+        inc si
+        inc di
+        test al,al
+        jnz ask_copy
+        mov si,ask_line
         call skip_cmdword
+        mov byte [es:ask_str],0
+ ask_loop:
         call skip_spaces
+        cmp byte [es:si],0
+        je ask_done
+        cmp byte [es:si],','
+        jne ask_item
+        inc si
+        jmp ask_loop
+ ask_item:
+        cmp byte [es:si],'"'
+        jne ask_var_item
+        inc si
+ ask_sloop:
+        mov al,[es:si]
+        test al,al
+        jz ask_sdone
+        cmp al,'"'
+        je ask_sclose
+        call putc
+        inc si
+        jmp ask_sloop
+ ask_sclose:
+        inc si
+ ask_sdone:
+        mov byte [es:ask_str],1
+        jmp ask_loop
+ ask_var_item:
         mov al,[es:si]
         cmp al,'A'
         jb ask_bad
@@ -1807,9 +2123,14 @@ do_ask:
         call var_ref
         cmp byte [es:fp_err],0
         jne ask_fp_error
-        mov [es:ask_var],bx     ; address survives the readline
+        mov [es:ask_var],bx
+        mov [es:ask_ptr],si
+        cmp byte [es:ask_str],0
+        jne ask_read
         mov si,ask_prompt
         call puts
+ ask_read:
+        mov byte [es:ask_str],0
         call readline
         mov si,buffer
         call parse_expr
@@ -1820,12 +2141,16 @@ do_ask:
         mov [es:bx],ax
         mov ax,[es:fp_a+2]
         mov [es:bx+2],ax
+        mov si,[es:ask_ptr]
+        jmp ask_loop
+ ask_done:
         ret
 ask_fp_error:
         call fp_report_error
         ret
 ask_bad:
         jmp do_error
+
 
 ; GO, GOTO, and G all land here: skip the command word, then a
 ; bare command runs the program and a line number jumps to it.
@@ -3640,6 +3965,15 @@ fat_ret:
 buffer       equ 0x0200
 var_count    equ 0x0300         ; word; the old 26 scalars lived here
 ran_state    equ 0x0302         ; dword xorshift32 state; 0 = unseeded (BOOT)
+fmt_total    equ 0x0306         ; byte; 0 = bare legacy TYPE, else DEC %x
+fmt_frac     equ 0x0307         ; byte; DEC % fractional digits (yz)
+ask_ptr      equ 0x0308         ; word; ASK list position across readline
+ask_str      equ 0x030A         ; byte; a prompt string was just printed
+pr_frac      equ 0x030B         ; printer scratch: fractional digits
+pr_sign      equ 0x030C         ; printer scratch: sign
+pr_intf      equ 0x030D         ; printer scratch: integer field width
+pr_need      equ 0x030E         ; printer scratch: integer digits needed
+ask_line     equ 0x0400         ; 256 bytes; ASK line copy (readline eats buffer)
 prog_records equ 256
 prog_recsize equ 68
 program      equ 0x4000
@@ -3713,8 +4047,11 @@ ld_seen      equ 0x2810
 %if prog_recsize != 68
 %error "record layout code (key, length, 62 chars) assumes 68 bytes"
 %endif
-%if ran_state+4 > 0x2200
-%error "ran_state overlaps floating-point scratch"
+%if ran_state+4 > fmt_total
+%error "ran_state overlaps format state"
+%endif
+%if ask_line+256 > 0x2200
+%error "ask_line overlaps floating-point scratch"
 %endif
 %if pw_exp+2 > line_temp
 %error "power scratch overlaps line/run scratch"

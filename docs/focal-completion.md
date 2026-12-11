@@ -155,14 +155,87 @@ agreed where it mattered.
 Battery 183 -> 243 PASS / 0 FAIL on quack; ROM 65,536 bytes;
 zero 0F 8x in the listing, `cpu 8086` still standing guard.
 
-### M6.3 -- manners
+### M6.3 -- manners (done 2026-12-10, uncommitted)
 
-- `COMMENT` (and its abbreviation `C`).
-- `ASK` with a prompt string and a variable list.
-- `TYPE` `%` format control. Syntax is Randall's call
-  (FOCAL-69 `%n.m` as written, or the subset worth having).
-- `MODIFY`: in or out is Randall's call. A line editor on a
-  teletype contract may not earn its ROM.
+Rulings, Randall 2026-12-10: MODIFY is OUT (DEC character-
+editing earned its keep on a Teletype; retyping a line and
+splicing a tape cover it here -- a ruled omission, not a gap),
+DEC % format in.  CVIT precedent read first: h_comment is
+skip_eol, h_ask is a comma-optional string/variable loop,
+TYPE % and TYPE $ were still open there, so % is DEC-led.
+
+- COMMENT (C, any prefix): rest of line ignored, direct,
+  stored, DO group, FOR body; text survives WRITE and LIBRARY
+  tape.  Readline still uppercases comments and strings.
+- ASK, CVIT h_ask shape: prompt strings and variable lists,
+  commas optional everywhere (DEC comma-less A "YEAR "Y
+  works), subscripted targets, each variable its own line
+  parsed as an expression (2+3 is an answer).  A string
+  suppresses the default prompt; bare ASK X keeps the old
+  '? ' exactly (CVIT types ':').  The line is copied to
+  ask_line at 0x0400 first -- readline overwrites buffer,
+  which is why the old ASK could only ever ask once.
+- TYPE %x.yz, DEC 1968: x total digits (<= 19), yz right of
+  the point, leading zeros as spaces, trailing zeros kept,
+  retained until changed, X in every digit position (point
+  kept) when the ROUNDED number is wider than the field --
+  99.999 in %4.02 is XX.XX, 9.999 is 10.00.  Sign column is
+  space or minus (Ruddy minus-only, no DEC plus), so columns
+  align.  Mid-list, comma-less, and bare format lines work;
+  a bare format line prints no blank line.  Bad fields
+  (%20.04, %4.05) are '?', not a clamp.
+- Compatibility, the one real design decision, flagged:
+  power-on default stays bare legacy (unbounded integer
+  part, four fractional digits), NOT DEC padded %8.04 --
+  243 checks and every earlier program rely on it.  %0 is
+  the spelling that restores legacy from field mode.
+  Randall to ratify %0.  Format state at 0x0306 is RAM:
+  RESET preserves, BOOT restores legacy, both tested.
+- E format (% alone) is DEFERRED, named here rather than
+  half-built: the canon available tonight was OCR-imperfect
+  on exactly its details (%.0x spellings, mantissa digits,
+  exponent width), and guessing DEC surface is worse than
+  '?' -- which is what % alone prints now, pinned by a check.
+  The printer already generates exact decimal digits, so
+  the work is normalization and manners, not arithmetic;
+  it wants the manual page, not more code.  CVIT instead
+  prints Nova-style E automatically outside a range, which
+  is a third possible answer for Randall to pick from.
+- Bug smoked out: print_number clobbered SI, so TYPE 1,2
+  quietly lost everything after the first number.  Strings
+  first happened to work and no check had a number first.
+  SI preserved, list pinned.  (And a near-repeat caught in
+  the act: mov sets no flags; the old add ax,4 had been
+  setting the sign flag the shift branch relied on.)
+
+Battery 243 -> 276 PASS / 0 FAIL on quack; ROM 65,536 bytes,
+listing byte-identical, zero 0F 8x.
+
+### Audit, 2026-12-10: what the original gap list missed
+
+Checked Ruddy source and behaviour against DEC and CVIT.
+Several absences are SILENT wrong answers, which is worse
+than missing: the expression parser reads an unknown factor
+as zero and stops, and handlers ignore trailing text.
+
+| Feature | Ruddy | CVIT | Cost | Recommendation |
+| --- | --- | --- | --- | --- |
+| E-notation literals 6.02E2 | absent, silent: 1E2 is 1 | yes | cheap (num_e10 already exists) | M6.4, first |
+| IF three-way IF (e) a,b,c | different: IF (e), stmt runs stmt if nonzero only | DEC three-way | medium; Ruddy programs use the nonzero form | Randall rules: both forms, or DEC only |
+| Semicolons, several statements/line | absent, silent: rest of line unread; FOR I=1,3;TYPE I errors per iteration | yes, incl. FOR ; body | medium-large (handlers assume whole buffer); FOR ';' skip alone is cheap | FOR ';' in M6.4; full ';' is its own milestone if wanted |
+| ! and # as TYPE/ASK items | ! only after comma at end; TYPE ! and TYPE # silently print 0.0000; TYPE 1!,2 loses the 2 | ! CRLF and # CR as items | cheap | M6.4 |
+| TYPE $ symbol dump | absent, silent 0.0000 | not yet | cheap-medium (walk the pool) | nice M6.4 citizen, Randall's call |
+| Brackets [] and <> | absent, silent: [1+2] is 0 | absent, parked | cheap in factor | only if Randall wants DEC flavour; silent zero is the argument |
+| Two-letter variable names | single letter | single letter | medium, F-name collisions | no: dialect decision, both FOCALs agree |
+| Trace feature | absent | absent | medium | no, unless debugging the 9900 port wants it |
+| FADC/FDIS/FNEW/FCOM | absent | absent | n/a | out: hardware and user functions, no such hardware |
+| E format, % alone | '?' (M6.3, above) | automatic Nova-style E | medium, spec first | pick DEC % or CVIT automatic, then build |
+| Line numbers as expressions (DO X) | literal only | literal only | medium | no precedent in either FOCAL; skip |
+| Single-quoted strings | no | no | cheap | no: DEC text is double-quoted |
+
+So M6.4 is not acceptance-only if Randall wants the silent
+wrong answers gone: E literals, !/# items, and the FOR ';'
+are cheap; IF form and full semicolons are rulings.
 
 ### M6.4 -- acceptance
 
@@ -175,8 +248,11 @@ zero 0F 8x in the listing, `cpu 8086` still standing guard.
 
 ## Open questions for Randall
 
-1. `MODIFY` in or out?
-2. `TYPE %` syntax: full FOCAL-69 `%n.m`, or a subset?
+1. Ratify `%0` as the restore-legacy spelling, and pick E
+   format: DEC `%` alone, CVIT automatic, or neither?
+2. Audit rulings: IF form (both, or DEC three-way only),
+   full semicolons as their own milestone or not, TYPE $
+   and brackets in or out?
 3. Banner version when this lands (V0.6? V1.0?).
 4. Ratify or overturn M6.2's flagged defaults: exponent
    past int16 is `?OVF` (CVIT clamps), negative exponent

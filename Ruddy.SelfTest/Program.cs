@@ -800,6 +800,110 @@ if (args.Length > 1)
     Eval("1.20 FOR I=1,1,10 SET S=S+FITR(FRAN()*6)+1");
     Eval("1.30 TYPE S,!");
     Check(Eval("GO").Contains("44.0000"), "M6.2 cold-start dice: ten rolls sum to 44");
+    // --- M6.3: COMMENT, richer ASK, DEC TYPE % format.
+    // MODIFY is out by Randall's ruling (docs/focal-completion.md).
+    string FeedOut(params string[] lines)
+    {
+        int st = sb.Length; Feed(lines);
+        return sb.ToString().Substring(st);
+    }
+    // The bug M6.3 smoked out: print_number clobbered SI, so a
+    // number first in a TYPE list lost the rest of the line.
+    Check(Eval("TYPE 1,2,3").Contains("\r\n1.0000 2.0000 3.0000\r\n"),
+        "M6.3 TYPE list with a number first prints every item");
+    Check(!Eval("COMMENT HELLO THERE").Contains("?"), "M6.3 COMMENT direct is silent");
+    Check(!Eval("C SHORTHAND").Contains("?"), "M6.3 C abbreviation works");
+    Eval("ERASE");
+    Eval("1.10 COMMENT TABLE OF NOTHING");
+    Eval("1.20 FOR I=1,1,3 COMMENT BODY");
+    Eval("1.30 DO 2");
+    Eval("1.40 TYPE 9,!");
+    Eval("1.50 QUIT");
+    Eval("2.10 C IN GROUP");
+    Eval("2.20 TYPE 2,!");
+    Check(Ordered(Eval("GO"), "2.0000", "9.0000"),
+        "M6.3 comments in FOR body and DO group do not break flow");
+    Check(Eval("WRITE").Contains("1.10 COMMENT TABLE OF NOTHING"),
+        "M6.3 comment text survives WRITE");
+    var ptpC = new MemoryStream();
+    m.Ptp.Attach("c.foc", ptpC);
+    Eval("LIBRARY SAVE");
+    m.Ptp.Detach();
+    Eval("ERASE");
+    m.Ptr.Attach("c.foc", ptpC.ToArray());
+    Eval("LIBRARY LOAD");
+    m.Ptr.Detach();
+    Check(Eval("WRITE").Contains("COMMENT TABLE OF NOTHING"),
+        "M6.3 comment text survives LIBRARY tape round trip");
+    string askOut = FeedOut("ASK \"YEAR \",Y,\"MONTH \",M(2)", "2026", "2+3");
+    Check(askOut.Contains("YEAR 2026") && askOut.Contains("MONTH 2+3"),
+        "M6.3 ASK prompt strings print, no default prompt");
+    CheckFn("Y", 2026);
+    CheckFn("M(2)", 5);
+    Feed("A \"N \"N", "7");
+    CheckFn("N", 7);
+    string bareAsk = FeedOut("ASK B", "7.5");
+    Check(bareAsk.Contains("? 7.5"), "M6.3 bare ASK keeps the old ? prompt");
+    CheckFn("B", 7.5);
+    Feed("ASK P,Q,R", "1", "2", "3");
+    CheckFn("P*100+Q*10+R", 123);
+    Eval("ERASE");
+    Eval("1.10 ASK X");
+    Eval("1.20 TYPE 99,!");
+    string askAbort = FeedOut("GO", "1/0");
+    Check(askAbort.Contains("?DIV0") && !askAbort.Contains("99.0000"),
+        "M6.3 ASK expression error aborts the program");
+    Check(Eval("TYPE %8.04,3.5").Contains("\r\n    3.5000\r\n"),
+        "M6.3 %8.04 pads four left, four right");
+    Check(Eval("TYPE -3.5").Contains("\r\n-   3.5000\r\n"),
+        "M6.3 format retained across commands, minus in sign column");
+    Check(Eval("TYPE %6.02,123.456").Contains("\r\n  123.46\r\n"),
+        "M6.3 %6.02 rounds at the last printed digit");
+    Check(Eval("TYPE %4.02,9.999").Contains("\r\n 10.00\r\n"),
+        "M6.3 rounding up across a digit boundary fits");
+    Check(Eval("TYPE %4.02,99.999").Contains("\r\n XX.XX\r\n"),
+        "M6.3 rounding up past the field is Xs, not truncation");
+    Check(Eval("TYPE %8.04,2^60").Contains("\r\n XXXX.XXXX\r\n"),
+        "M6.3 huge value in a small field is Xs");
+    Check(Eval("TYPE %8.04,-(2^60)").Contains("\r\n-XXXX.XXXX\r\n"),
+        "M6.3 negative overflow keeps its sign");
+    Check(Eval("T %1.0 FSGN(2.78)").Contains("\r\n 1\r\n"),
+        "M6.3 DEC comma-less format, %1.0, no point");
+    Check(Eval("TYPE %4.04,0.5").Contains("\r\n .5000\r\n"),
+        "M6.3 all-fraction field has no integer digit");
+    Check(Eval("TYPE %8.04,0").Contains("\r\n    0.0000\r\n"),
+        "M6.3 zero keeps one integer digit and trailing zeros");
+    Check(Eval("TYPE %6.02,1,%8.04,2,!").Contains("    1.00     2.0000"),
+        "M6.3 format can change mid-list");
+    Check(Eval("TYPE %20.04,1").Contains("\r\n?\r\n"),
+        "M6.3 field past DEC 19 is an error");
+    Check(Eval("TYPE %4.05,1").Contains("\r\n?\r\n"),
+        "M6.3 more fractional digits than total is an error");
+    Check(Eval("TYPE %,1").Contains("\r\n?\r\n"),
+        "M6.3 % alone (DEC E format) is not yet, and says so");
+    Eval("TYPE %6.02");
+    Eval("ERASE");
+    Eval("1.10 TYPE 3.5,!");
+    Check(Eval("GO").Contains("\r\n    3.50\r\n"),
+        "M6.3 bare format line is retained into GO");
+    Eval("ERASE");
+    Eval("1.10 COMMENT N AND N SQUARED, ALIGNED");
+    Eval("1.20 FOR I=1,1,3 TYPE %3.00,I,%5.00,I^2,!");
+    string table = Eval("GO");
+    Check(table.Contains("\r\n   1      1\r\n") && table.Contains("\r\n   3      9\r\n"),
+        "M6.3 % table columns align");
+    Check(Eval("TYPE %0,3.5").Contains("\r\n3.5000\r\n"),
+        "M6.3 %0 restores bare legacy format");
+    Eval("TYPE %6.02");
+    m.Cpu.Reset();
+    RunUntilPrompt();
+    Check(Eval("TYPE 3.5").Contains("\r\n    3.50\r\n"),
+        "M6.3 RESET preserves the retained format");
+    m.ClearRam();
+    m.Cpu.Reset();
+    RunUntilPrompt();
+    Check(Eval("TYPE 3.5").Contains("\r\n3.5000\r\n"),
+        "M6.3 BOOT restores bare legacy, not DEC %8.04");
 }
 
 
