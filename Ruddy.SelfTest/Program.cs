@@ -572,6 +572,108 @@ if (args.Length > 1)
         "V0.5 LOAD with no tape errors");
     Check(Eval("LIBRARY SAVE").Contains("?"),
         "V0.5 SAVE with no tape errors");
+
+    // --- M6.1: room and subscripted variables
+    // (docs/focal-completion.md; CVIT/dusky semantics) ---
+    Eval("ERASE");
+    Eval("SET X=10");
+    CheckFn("X(0)", 10);            // X and X(0) are one variable
+    Eval("SET X(0)=11");
+    CheckFn("X", 11);
+    // A table, built and summed through FOR: unwritable in V0.5.
+    Eval("FOR I=1,1,5 SET X(I)=I*I");
+    CheckFn("X(4)", 16);
+    Eval("SET S=0");
+    Eval("FOR I=1,1,5 SET S=S+X(I)");
+    CheckFn("S", 55);
+    // Nested subscripts and a function inside a subscript: the
+    // letter rides the stack across the inner evaluation.
+    Eval("SET Y(2)=3");
+    CheckFn("X(Y(2)+1)", 16);
+    CheckFn("X(FABS(-2))", 4);
+    // Negatives are ordinary keys, distinct from positives.
+    Eval("SET X(-3)=99");
+    CheckFn("X(-3)", 99);
+    CheckFn("X(3)", 9);
+    // Truncation is toward zero for both signs.
+    Eval("SET X(2.9)=22");
+    CheckFn("X(2)", 22);
+    Eval("SET X(-2.9)=33");
+    CheckFn("X(-2)", 33);
+    // F is an ordinary variable next to the F-names.
+    Eval("SET F=3");
+    Eval("SET F(2)=7");
+    CheckFn("F(2)+FABS(-2)", 9);
+    CheckFn("F", 3);
+    // A subscripted FOR variable: the frame holds the resolved
+    // address, and the loop leaves it one step past the limit.
+    Eval("SET T=0");
+    Eval("FOR X(9)=1,1,4 SET T=T+X(9)");
+    CheckFn("T", 10);
+    CheckFn("X(9)", 5);
+    // ASK into a subscript (the address survives the readline).
+    Feed("ASK Q(3)", "42");
+    CheckFn("Q(3)", 42);
+    // A read creates a zeroed entry, exactly once. White-box:
+    // the pool count word is at 0x0300 (docs/focal-completion.md).
+    int PoolCount() => m.ReadByte(0x0300) | (m.ReadByte(0x0301) << 8);
+    int before = PoolCount();
+    CheckFn("W(1234)", 0);
+    Check(PoolCount() == before + 1, "M6.1 read creates one pool entry");
+    Eval("TYPE W(1234)");
+    Check(PoolCount() == before + 1, "M6.1 second read creates nothing");
+    // Subscript range: int16 edges work, beyond is ?OVF.
+    CheckFn("X(32767)", 0);
+    CheckFn("X(-32768)", 0);
+    Check(Eval("TYPE X(100000)").Contains("?OVF"),
+        "M6.1 subscript past int16 reports ?OVF");
+    // ERASE is program only.
+    Eval("ERASE");
+    CheckFn("X(4)", 16);
+
+    // Room: 101 lines stored, run, and round-tripped through
+    // paper tape (V0.5 stopped at 64 records).
+    Eval("SET N=0");
+    for (int i = 1; i <= 99; i++) Eval($"1.{i:00} SET N=N+1");
+    Eval("2.01 SET N=N+1");
+    Eval("2.02 TYPE N,!");
+    Check(Eval("GO").Contains("100.0000"),
+        "M6.1 101-line program runs end to end");
+    var ptp3 = new MemoryStream();
+    m.Ptp.Attach("big.foc", ptp3);
+    Check(Eval("LIBRARY SAVE").Contains("101 LINES SAVED"),
+        "M6.1 SAVE reports 101 lines");
+    m.Ptp.Detach();
+    Eval("ERASE");
+    m.Ptr.Attach("big.foc", ptp3.ToArray());
+    Check(Eval("LIBRARY LOAD").Contains("101 LINES LOADED"),
+        "M6.1 LOAD reports 101 lines");
+    m.Ptr.Detach();
+    Eval("SET N=0");
+    Check(Eval("GO").Contains("100.0000"),
+        "M6.1 round-tripped 101-line program runs");
+
+    // Pool full is ?VAR, last because it fills the pool: the
+    // FOR aborts to the prompt, old variables still read, and
+    // even a creating read is refused cleanly.
+    Check(Eval("FOR I=1,1,600 SET P(I)=I").Contains("?VAR"),
+        "M6.1 full variable pool reports ?VAR");
+    Check(PoolCount() == 512, "M6.1 pool stops at 512 entries");
+    CheckFn("X(4)", 16);
+    Check(Eval("TYPE P(6000)").Contains("?VAR"),
+        "M6.1 creating read on a full pool reports ?VAR");
+
+    // Lifetime is the machine's: the firmware clears neither
+    // count nor pool, so RESET keeps both and BOOT empties both.
+    m.Cpu.Reset();
+    RunUntilPrompt();
+    CheckFn("X(4)", 16);
+    Check(PoolCount() == 512, "M6.1 RESET preserves pool and count");
+    m.ClearRam();
+    m.Cpu.Reset();
+    RunUntilPrompt();
+    Check(PoolCount() == 0, "M6.1 BOOT empties the pool");
+    CheckFn("X(4)", 0);
 }
 
 

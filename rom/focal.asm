@@ -4,6 +4,11 @@
 ; Values are packed software floats (24-bit mantissa + 8-bit exponent),
 ; displayed with four decimal places, rounded. See FocalFloat.cs.
         bits 16
+        cpu 8086                ; pure 8086, enforced: M6.1 found
+                                ; 22 pre-existing 0F 8x near jumps
+                                ; (post-M5.2; the emulator runs
+                                ; them, a real 8086 would not) and
+                                ; trampolined them all
         org 0
 
 start:
@@ -68,7 +73,7 @@ read_done:
         call puts
         ret
 
-; SET X=expression
+; SET X=expression, or SET X(expr)=expression
  do_set:
         mov si,buffer
         call skip_cmdword
@@ -78,12 +83,9 @@ read_done:
         jb set_error
         cmp al,'Z'
         ja set_error
-        sub al,'A'
-        xor ah,ah
-        shl ax,1
-        shl ax,1
-        mov bx,ax
-        inc si
+        call var_ref
+        cmp byte [es:fp_err],0
+        jne set_fp_error
         call skip_spaces
         cmp byte [es:si],'='
         jne set_error
@@ -94,9 +96,9 @@ read_done:
         cmp byte [es:fp_err],0
         jne set_fp_error
         mov ax,[es:fp_a]
-        mov [es:vars+bx],ax
+        mov [es:bx],ax
         mov ax,[es:fp_a+2]
-        mov [es:vars+bx+2],ax
+        mov [es:bx+2],ax
         mov si,ok_msg
         call puts
         ret
@@ -288,16 +290,14 @@ factor_var_real:
         jb factor_zero
         cmp al,'Z'
         ja factor_zero
-        sub al,'A'
-        xor ah,ah
-        shl ax,1
-        shl ax,1
-        mov bx,ax
-        mov ax,[es:vars+bx]
+        call var_ref
+        cmp byte [es:fp_err],0
+        jne fvr_ret
+        mov ax,[es:bx]
         mov [es:fp_a],ax
-        mov ax,[es:vars+bx+2]
+        mov ax,[es:bx+2]
         mov [es:fp_a+2],ax
-        inc si
+fvr_ret:
         ret
 factor_zero:
         xor ax,ax
@@ -325,6 +325,140 @@ skip_spaces:
         inc si
         jmp skip_spaces
 skip_done:
+        ret
+
+; ------------------------------------------------------------------
+; Variables (M6.1, CVIT/dusky semantics): a single letter A-Z
+; with an optional (expr) subscript, default 0, so X and X(0)
+; are the same variable. The subscript is truncated toward
+; zero to a signed 16-bit key; negatives are ordinary keys.
+; Entries are created zeroed on first reference, reads
+; included, in an append-only pool (var_pool, var_max entries
+; of 8 bytes: word letter 0-25, word subscript, 4-byte packed
+; float). Addresses never move, so a resolved address stays
+; good while other entries are created. A full pool sets
+; fp_err 5 (?VAR) and the statement handler reports it, like
+; every other error. The count word (var_count) and the pool
+; are both plain RAM and the firmware clears neither: BOOT
+; clears both together, RESET preserves both.
+;
+; var_ref: SI -> letter (caller has checked A-Z). Returns
+; BX = value address and SI past the reference; on error
+; fp_err is set and BX is undefined. The letter rides the
+; stack across subscript evaluation, so X(Y(2)+1) and
+; X(FABS(-2)) nest safely.
+var_ref:
+        mov al,[es:si]
+        sub al,'A'
+        xor ah,ah
+        inc si
+        push ax                 ; letter, safe from parse_expr
+        call skip_spaces
+        cmp byte [es:si],'('
+        jne vr_zero
+        inc si
+        call parse_expr
+        cmp byte [es:fp_err],0
+        je vr_close
+        pop dx
+        ret
+vr_close:
+        call skip_spaces
+        cmp byte [es:si],')'
+        jne vr_convert
+        inc si
+vr_convert:
+        call fp_to_int16        ; AX = subscript, or fp_err
+        cmp byte [es:fp_err],0
+        je vr_lookup
+        pop dx
+        ret
+vr_zero:
+        xor ax,ax               ; no subscript: key 0
+vr_lookup:
+        pop dx                  ; DX = letter, AX = subscript
+        mov di,var_pool
+        mov cx,[es:var_count]
+        jcxz vr_create
+vr_scan:
+        cmp [es:di],dx
+        jne vr_next
+        cmp [es:di+2],ax
+        je vr_found
+vr_next:
+        add di,var_entsize
+        loop vr_scan
+vr_create:
+        cmp word [es:var_count],var_max
+        jae vr_full
+        mov [es:di],dx
+        mov [es:di+2],ax
+        mov word [es:di+4],0
+        mov word [es:di+6],0
+        inc word [es:var_count]
+vr_found:
+        lea bx,[di+4]
+        ret
+vr_full:
+        mov byte [es:fp_err],5
+        ret
+
+; fp_to_int16: AX = fp_a truncated toward zero. A magnitude
+; outside int16 sets fp_err 1 (?OVF). Preserves SI. The
+; magnitude is shifted as a 48-bit integer by the exponent,
+; so truncation is toward zero for both signs.
+fp_to_int16:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov ax,[es:wa]
+        or ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jnz fti_nonzero
+        ret                     ; zero, AX already 0
+fti_nonzero:
+        mov cx,[es:wa+6]        ; exponent
+        cmp cx,0
+        je fti_check
+        jg fti_left
+        neg cx
+        cmp cx,48
+        jb fti_rloop
+        xor ax,ax               ; underflows to zero
+        ret
+fti_rloop:
+        shr word [es:wa+4],1
+        rcr word [es:wa+2],1
+        rcr word [es:wa],1
+        loop fti_rloop
+        jmp fti_check
+fti_left:
+        cmp cx,48
+        jae fti_ovf
+fti_lloop:
+        shl word [es:wa],1
+        rcl word [es:wa+2],1
+        rcl word [es:wa+4],1
+        jc fti_ovf
+        loop fti_lloop
+fti_check:
+        mov ax,[es:wa+2]
+        or ax,[es:wa+4]
+        jnz fti_ovf
+        mov ax,[es:wa]
+        cmp byte [es:wa+8],0
+        jne fti_neg
+        cmp ax,32767
+        ja fti_ovf
+        ret
+fti_neg:
+        cmp ax,32768
+        ja fti_ovf
+        neg ax
+        ret
+fti_ovf:
+        mov byte [es:fp_err],1
+        xor ax,ax
         ret
 
 ; Print fp_a as a decimal with four fractional digits, rounded.
@@ -526,7 +660,8 @@ pr_d10_l:
 ; followed by an 8-bit two's-complement exponent. Working values are
 ; unpacked into wa/wb: magnitude words at +0,+2,+4 (48-bit),
 ; exponent (signed word) at +6, sign (0/1) at +8.
-; Errors set fp_err (1 overflow, 2 underflow, 3 divide-by-zero) and
+; Errors set fp_err (1 overflow, 2 underflow, 3 divide-by-zero,
+; 4 domain, 5 variable pool full) and
 ; leave fp_a alone; statement handlers report them.
 
 ; fp_unpack: BX -> packed (ES), DI -> working (ES). Preserves SI.
@@ -1275,6 +1410,8 @@ fp_report_error:
         je fp_err_div0
         cmp al,4
         je fp_err_dom
+        cmp al,5
+        je fp_err_var
         ret
 fp_err_ovf:
         mov si,ovf_msg
@@ -1287,14 +1424,18 @@ fp_err_div0:
         jmp fp_err_print
 fp_err_dom:
         mov si,dom_msg
+        jmp fp_err_print
+fp_err_var:
+        mov si,var_msg
 fp_err_print:
         call puts
         mov byte [es:fp_err],0
         mov byte [es:program_abort],1
         ret
 
-; Store or replace a numbered line. Records are fixed-size for V0.2:
-; word line number, byte length, then 63 bytes of statement text.
+; Store or replace a numbered line. Records are fixed-size
+; (prog_recsize bytes, prog_records of them at program): word
+; line number, byte length, then 63 bytes of statement text.
 store_line:
         mov byte [es:store_ok],1
         mov si,buffer
@@ -1304,14 +1445,14 @@ store_line:
         cmp byte [es:si],0
         je store_delete
         mov di,program
-        mov cx,64
+        mov cx,prog_records
 store_scan:
         mov ax,[es:di]
         cmp ax,[es:line_temp]
         je store_here
         cmp ax,0
         je store_here
-        add di,68
+        add di,prog_recsize
         loop store_scan
         mov byte [es:store_ok],0
         mov si,err_msg
@@ -1341,12 +1482,12 @@ store_done:
 
 store_delete:
         mov di,program
-        mov cx,64
+        mov cx,prog_records
 sd_scan:
         mov ax,[es:di]
         cmp ax,[es:line_temp]
         je sd_found
-        add di,68
+        add di,prog_recsize
         loop sd_scan
         ret
 sd_found:
@@ -1455,7 +1596,7 @@ find_next:
         mov word [es:best_addr],0
         mov word [es:best_line],0xFFFF
         mov di,program
-        mov cx,64
+        mov cx,prog_records
 find_loop:
         mov ax,[es:di]
         cmp ax,0
@@ -1467,7 +1608,7 @@ find_loop:
         mov [es:best_line],ax
         mov [es:best_addr],di
 find_skip:
-        add di,68
+        add di,prog_recsize
         loop find_loop
         ret
 
@@ -1558,11 +1699,14 @@ do_ask:
         call skip_cmdword
         call skip_spaces
         mov al,[es:si]
-        sub al,'A'
-        xor ah,ah
-        shl ax,1
-        shl ax,1
-        mov [es:ask_var],ax
+        cmp al,'A'
+        jb ask_bad
+        cmp al,'Z'
+        ja ask_bad
+        call var_ref
+        cmp byte [es:fp_err],0
+        jne ask_fp_error
+        mov [es:ask_var],bx     ; address survives the readline
         mov si,ask_prompt
         call puts
         call readline
@@ -1572,13 +1716,15 @@ do_ask:
         jne ask_fp_error
         mov bx,[es:ask_var]
         mov ax,[es:fp_a]
-        mov [es:vars+bx],ax
+        mov [es:bx],ax
         mov ax,[es:fp_a+2]
-        mov [es:vars+bx+2],ax
+        mov [es:bx+2],ax
         ret
 ask_fp_error:
         call fp_report_error
         ret
+ask_bad:
+        jmp do_error
 
 ; GO, GOTO, and G all land here: skip the command word, then a
 ; bare command runs the program and a line number jumps to it.
@@ -1608,7 +1754,9 @@ do_do:
         call parse_line_number
         mov bl,[es:call_depth]
         cmp bl,8
-        jae do_error
+        jb tr_p1            ; 8086 trampoline: jae do_error is out of short range
+        jmp do_error
+tr_p1:
         xor bh,bh
         shl bx,1
         mov ax,[es:current_line]
@@ -1737,7 +1885,8 @@ do_if_done:
 ; Execute the remainder of the command once per loop value.
 ;
 ; Nested FOR (2026-12-04): loop state lives on a stack of frames
-; (for_stack, 8 frames of 16 bytes: +0 var offset, +2 increment,
+; (for_stack, 8 frames of 16 bytes: +0 variable value address,
+; +2 increment,
 ; +6 limit, packed floats) with one 256-byte body slot per frame
 ; in for_bodies. for_depth counts live frames. A frame is only
 ; ever touched while it is the top frame -- a nested FOR pushes
@@ -1793,13 +1942,16 @@ do_for:
         jb for_hdr_error
         cmp al,'Z'
         ja for_hdr_error
-        sub al,'A'
-        xor ah,ah
-        shl ax,1
-        shl ax,1
+        call var_ref
+        cmp byte [es:fp_err],0
+        je tr_e0
+        jmp for_hdr_fp_error
+tr_e0:
+        mov ax,bx               ; for_top clobbers BX
         call for_top
-        mov [es:di],ax
-        inc si
+        mov [es:di],ax          ; frame holds the value address,
+                                ; so FOR X(2)=... works and the
+                                ; body may create pool entries
         call skip_spaces
         cmp byte [es:si],'='
         je tr_e1
@@ -1814,9 +1966,9 @@ tr_e2:
         call for_top
         mov bx,[es:di]
         mov ax,[es:fp_a]
-        mov [es:vars+bx],ax
+        mov [es:bx],ax
         mov ax,[es:fp_a+2]
-        mov [es:vars+bx+2],ax
+        mov [es:bx+2],ax
         call skip_spaces
         cmp byte [es:si],','
         je tr_e3
@@ -1893,9 +2045,9 @@ for_load:
 tr_e7:
         call for_top
         mov bx,[es:di]
-        mov ax,[es:vars+bx]
+        mov ax,[es:bx]
         mov [es:fp_a],ax
-        mov ax,[es:vars+bx+2]
+        mov ax,[es:bx+2]
         mov [es:fp_a+2],ax
         mov ax,[es:di+2]
         mov [es:fp_b],ax
@@ -1903,13 +2055,15 @@ tr_e7:
         mov [es:fp_b+2],ax
         call fp_add
         cmp byte [es:fp_err],0
-        jne for_loop_fp_error
+        je tr_p2            ; 8086 trampoline: jne for_loop_fp_error is out of short range
+        jmp for_loop_fp_error
+tr_p2:
         call for_top
         mov bx,[es:di]
         mov ax,[es:fp_a]
-        mov [es:vars+bx],ax
+        mov [es:bx],ax
         mov ax,[es:fp_a+2]
-        mov [es:vars+bx+2],ax
+        mov [es:bx+2],ax
         mov ax,[es:di+2]
         mov [es:fp_a],ax
         mov ax,[es:di+4]
@@ -1920,9 +2074,9 @@ tr_e7:
         push ax
         call for_top
         mov bx,[es:di]
-        mov ax,[es:vars+bx]
+        mov ax,[es:bx]
         mov [es:fp_a],ax
-        mov ax,[es:vars+bx+2]
+        mov ax,[es:bx+2]
         mov [es:fp_a+2],ax
         mov ax,[es:di+6]
         mov [es:fp_b],ax
@@ -2079,7 +2233,7 @@ pi_loop:
         ret
 
 ; ERASE [group.step | group]: no argument erases the whole
-; program (all 64 records).
+; program (all prog_records records).
 erase_program:
         mov si,buffer
 ep_skipword:
@@ -2096,7 +2250,7 @@ ep_word_done:
         je ep_all
         call parse_line_number
         mov di,program
-        mov cx,64
+        mov cx,prog_records
 ep_scan:
         mov ax,[es:di]
         cmp ax,0
@@ -2116,7 +2270,7 @@ ep_clear:
         mov word [es:di],0
         mov byte [es:di+2],0
 ep_next:
-        add di,68
+        add di,prog_recsize
         loop ep_scan
         mov si,crlf
         call puts
@@ -2124,7 +2278,7 @@ ep_next:
 ep_all:
         mov di,program
         xor ax,ax
-        mov cx,2176
+        mov cx,prog_records*prog_recsize/2
         rep stosw
         mov si,crlf
         call puts
@@ -2401,7 +2555,7 @@ pp_eof:
 erase_group_ax:
         mov [es:ld_group],ax
         mov di,program
-        mov cx,64
+        mov cx,prog_records
 ega_scan:
         mov ax,[es:di]
         cmp ax,0
@@ -2414,7 +2568,7 @@ ega_scan:
         mov word [es:di],0
         mov byte [es:di+2],0
 ega_next:
-        add di,68
+        add di,prog_recsize
         loop ega_scan
         ret
 
@@ -2453,6 +2607,7 @@ divzero_msg: db '?DIV0',0x0D,0x0A,0
 ovf_msg:  db '?OVF',0x0D,0x0A,0
 unf_msg:  db '?UNF',0x0D,0x0A,0
 dom_msg:  db '?DOM',0x0D,0x0A,0
+var_msg:  db '?VAR',0x0D,0x0A,0
 saved_msg:  db ' LINES SAVED',0x0D,0x0A,0
 loaded_msg: db ' LINES LOADED',0x0D,0x0A,0
 
@@ -2538,7 +2693,9 @@ ftf_ret:
 ftf_next:
         inc dx
         cmp dx,7
-        jb ftf_loop
+        jae tr_p3            ; 8086 trampoline: jb ftf_loop is out of short range
+        jmp ftf_loop
+tr_p3:
         jmp ftf_var
 ftf_var:
         mov al,'F'
@@ -2739,7 +2896,9 @@ flg_ok:
         call fn_ldb
         call fp_div
         cmp byte [es:fp_err],0
-        jne flg_ret
+        je tr_p4            ; 8086 trampoline: jne flg_ret is out of short range
+        jmp flg_ret
+tr_p4:
         mov di,fn_y
         call fn_sta
         mov di,fn_t
@@ -2752,7 +2911,9 @@ flg_ok:
         call fn_ldb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne flg_ret
+        je tr_p5            ; 8086 trampoline: jne flg_ret is out of short range
+        jmp flg_ret
+tr_p5:
         mov di,fn_u
         call fn_sta
         mov word [es:fn_n],3
@@ -2763,7 +2924,9 @@ flg_loop:
         call fn_ldb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne flg_ret
+        je tr_p6            ; 8086 trampoline: jne flg_ret is out of short range
+        jmp flg_ret
+tr_p6:
         mov di,fn_t
         call fn_sta
         mov ax,[es:fn_n]
@@ -2826,7 +2989,9 @@ fn_exp:
         call fn_ldcb
         call fp_div
         cmp byte [es:fp_err],0
-        jne fex_ret
+        je tr_p7            ; 8086 trampoline: jne fex_ret is out of short range
+        jmp fex_ret
+tr_p7:
         call fp_sign
         cmp ax,0
         jl fex_neg
@@ -2840,7 +3005,9 @@ fex_neg:
         call fp_sub
 fex_k:
         cmp byte [es:fp_err],0
-        jne fex_ret
+        je tr_p8            ; 8086 trampoline: jne fex_ret is out of short range
+        jmp fex_ret
+tr_p8:
         call fn_to_int
         mov [es:fn_k],ax
         mov ax,[es:fn_k]
@@ -2849,7 +3016,9 @@ fex_k:
         call fn_ldcb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne fex_ret
+        je tr_p9            ; 8086 trampoline: jne fex_ret is out of short range
+        jmp fex_ret
+tr_p9:
         mov di,fn_t
         call fn_sta
         mov di,fn_x
@@ -2858,7 +3027,9 @@ fex_k:
         call fn_ldb
         call fp_sub
         cmp byte [es:fp_err],0
-        jne fex_ret
+        je tr_p10            ; 8086 trampoline: jne fex_ret is out of short range
+        jmp fex_ret
+tr_p10:
         mov di,fn_x
         call fn_sta
         mov bx,fnc_one
@@ -2942,7 +3113,9 @@ ftr_save:
         call fn_ldcb
         call fp_div
         cmp byte [es:fp_err],0
-        jne ftr_ret
+        je tr_p11            ; 8086 trampoline: jne ftr_ret is out of short range
+        jmp ftr_ret
+tr_p11:
         call fn_to_int
         mov [es:fn_k],ax
         mov ax,[es:fn_k]
@@ -2951,7 +3124,9 @@ ftr_save:
         call fn_ldcb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne ftr_ret
+        je tr_p12            ; 8086 trampoline: jne ftr_ret is out of short range
+        jmp ftr_ret
+tr_p12:
         mov di,fn_t
         call fn_sta
         mov di,fn_x
@@ -2960,7 +3135,9 @@ ftr_save:
         call fn_ldb
         call fp_sub
         cmp byte [es:fp_err],0
-        jne ftr_ret
+        je tr_p13            ; 8086 trampoline: jne ftr_ret is out of short range
+        jmp ftr_ret
+tr_p13:
         mov di,fn_x
         call fn_sta
         mov byte [es:fn_flip],0
@@ -3000,7 +3177,9 @@ ftr_series:
         call fn_ldb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne ftr_ret
+        je tr_p14            ; 8086 trampoline: jne ftr_ret is out of short range
+        jmp ftr_ret
+tr_p14:
         mov di,fn_u
         call fn_sta
         cmp byte [es:fn_mode],0
@@ -3092,7 +3271,9 @@ fat_save:
         call fn_ldb
         call fp_div
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p15            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p15:
         mov di,fn_x
         call fn_sta
         mov byte [es:fn_flip],1
@@ -3105,7 +3286,9 @@ fat_ha:
         call fn_ldb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p16            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p16:
         mov di,fn_u
         call fn_sta
         mov bx,fnc_one
@@ -3114,17 +3297,23 @@ fat_ha:
         call fn_ldb
         call fp_add
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p17            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p17:
         call fn_sqrt_core
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p18            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p18:
         mov di,fn_t
         call fn_sta
         mov bx,fnc_one
         call fn_ldcb
         call fp_add
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p19            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p19:
         mov di,fn_t
         call fn_sta
         mov di,fn_x
@@ -3133,7 +3322,9 @@ fat_ha:
         call fn_ldb
         call fp_div
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p20            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p20:
         mov di,fn_x
         call fn_sta
         dec byte [es:fn_cnt]
@@ -3163,7 +3354,9 @@ fat_sloop:
         call fn_ldb
         call fp_mul
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p21            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p21:
         mov di,fn_t
         call fn_sta
         mov ax,[es:fn_n]
@@ -3176,7 +3369,9 @@ fat_sloop:
         call fn_ldb
         call fp_div
         cmp byte [es:fp_err],0
-        jne fat_ret
+        je tr_p22            ; 8086 trampoline: jne fat_ret is out of short range
+        jmp fat_ret
+tr_p22:
         mov di,fn_y
         call fn_sta
         mov di,fn_s
@@ -3227,12 +3422,22 @@ fat_ret:
         ret
 
 ; RAM addresses (DS is ROM; ES is zero/RAM).
+; M6.1 map (docs/focal-completion.md): scratch low, then the
+; program and the variable pool, stack at the top. The asserts
+; after the last equate pin the regions apart -- line scratch
+; once lived inside program records 41+ (found in M5.5), and a
+; hardcoded address once stomped the CPU6 pool. Never again
+; silently.
 buffer       equ 0x0200
-vars         equ 0x0300
-program      equ 0x1000
-; Line/run scratch lives at 0x2400, above the program area
-; (records end at 0x2100). It was at 0x1B00 until M5.5, inside
-; program records 41+, where find_next corrupted stored text.
+var_count    equ 0x0300         ; word; the old 26 scalars lived here
+prog_records equ 256
+prog_recsize equ 68
+program      equ 0x4000
+program_end  equ program+prog_records*prog_recsize   ; 0x8400
+var_max      equ 512
+var_entsize  equ 8
+var_pool     equ 0x8400
+var_pool_end equ var_pool+var_max*var_entsize         ; 0x9400
 line_temp    equ 0x2400
 current_line equ 0x2402
 best_line    equ 0x2404
@@ -3291,6 +3496,25 @@ store_ok     equ 0x2800
 ld_count     equ 0x2802
 ld_group     equ 0x2804
 ld_seen      equ 0x2810
+
+%if prog_recsize != 68
+%error "record layout code (key, length, 62 chars) assumes 68 bytes"
+%endif
+%if buffer+251 > var_count
+%error "input buffer overlaps var_count"
+%endif
+%if ld_seen+256 > for_bodies
+%error "ld_seen bitmap overlaps FOR body slots"
+%endif
+%if for_bodies+8*256 > program
+%error "FOR body slots overlap the program"
+%endif
+%if program_end > var_pool
+%error "program records overlap the variable pool"
+%endif
+%if var_pool_end > 0xF000
+%error "variable pool crowds the stack at 0xFFFE"
+%endif
 
 times 0xFFF0-($-$$) db 0xFF
         db 0xEA
