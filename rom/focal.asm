@@ -215,7 +215,7 @@ expr_sub:
         jmp expr_loop
 
 parse_term:
-        call parse_factor
+        call parse_power
 term_loop:
         cmp byte [es:fp_err],0
         jne expr_ret
@@ -231,7 +231,7 @@ term_mul:
         push ax
         mov ax,[es:fp_a]
         push ax
-        call parse_factor
+        call parse_power
         pop ax
         mov [es:fp_b],ax
         pop ax
@@ -248,7 +248,7 @@ term_div:
         push ax
         mov ax,[es:fp_a]
         push ax
-        call parse_factor
+        call parse_power
         pop ax
         mov [es:fp_b],ax
         pop ax
@@ -315,8 +315,109 @@ factor_done:
         ret
 factor_neg:
         inc si
-        call parse_factor
+        call parse_power        ; CVIT shape: -2^2 is -(2^2), not (-2)^2
         call fp_negate
+        ret
+
+; parse_power: right-associative ^, tighter than * and /, looser
+; than nothing else (CVIT eval_power, docs/focal-completion.md).
+; FOCAL-69 and CVIT agree the exponent is an integer: it is
+; truncated toward zero through fp_to_int16. Ruddy differs from
+; CVIT in one flagged way: an exponent outside int16 is ?OVF
+; (M6.1's subscript contract), where CVIT clamps to +-32767.
+; The base rides the stack across the exponent parse, so the
+; fixed pw_ scratch is only ever live during one computation:
+; an inner power finishes before an outer one starts computing.
+parse_power:
+        call parse_factor
+        cmp byte [es:fp_err],0
+        jne pp_ret
+        call skip_spaces
+        cmp byte [es:si],'^'
+        je pp_go
+pp_ret:
+        ret
+pp_go:
+        inc si
+        mov ax,[es:fp_a+2]
+        push ax
+        mov ax,[es:fp_a]
+        push ax
+        call parse_power        ; right-associative: 2^3^2 is 2^(3^2)
+        cmp byte [es:fp_err],0
+        jne pp_drop
+        call fp_to_int16
+        cmp byte [es:fp_err],0
+        jne pp_drop
+        mov [es:pw_exp],ax
+        pop ax
+        mov [es:pw_base],ax
+        pop ax
+        mov [es:pw_base+2],ax
+        jmp fp_power
+pp_drop:
+        pop ax
+        pop ax
+        ret
+
+; fp_power: fp_a = pw_base ^ pw_exp, by squaring. A negative
+; exponent reciprocates the BASE first (flagged deviation from
+; CVIT, which reciprocates the result): 0^-1 is ?DIV0 either
+; way, but 2^-1000 is honestly ?UNF here instead of overflowing
+; on the way up, and 0.5^-1000 is ?OVF. 0^0 is 1, as in CVIT.
+; Errors ride the fp_err plumbing and abort like all the rest.
+fp_power:
+        mov ax,[es:pw_exp]
+        test ax,ax
+        jns fpw_pos
+        neg ax                  ; -32768 stays 0x8000: 32768 unsigned
+        mov [es:pw_exp],ax
+        mov di,pw_base
+        call fn_ldb
+        mov bx,fnc_one
+        call fn_ldca
+        call fp_div             ; 1/base; zero base sets ?DIV0
+        cmp byte [es:fp_err],0
+        jne fpw_ret
+        mov di,pw_base
+        call fn_sta
+fpw_pos:
+        mov bx,fnc_one
+        call fn_ldca
+        mov di,pw_res
+        call fn_sta
+fpw_loop:
+        cmp word [es:pw_exp],0
+        je fpw_done
+        test word [es:pw_exp],1
+        jz fpw_square
+        mov di,pw_res
+        call fn_lda
+        mov di,pw_base
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fpw_ret
+        mov di,pw_res
+        call fn_sta
+fpw_square:
+        shr word [es:pw_exp],1
+        cmp word [es:pw_exp],0
+        je fpw_done             ; no gratuitous last squaring to overflow
+        mov di,pw_base
+        call fn_lda
+        mov di,pw_base
+        call fn_ldb
+        call fp_mul
+        cmp byte [es:fp_err],0
+        jne fpw_ret
+        mov di,pw_base
+        call fn_sta
+        jmp fpw_loop
+fpw_done:
+        mov di,pw_res
+        jmp fn_lda
+fpw_ret:
         ret
 
 skip_spaces:
@@ -2624,7 +2725,7 @@ fnc_pi:   db 0xF7,0x43,0x32,0xEC
 fnc_pi2:  db 0xF7,0x43,0x32,0xEB
 fnc_2pi:  db 0xF7,0x43,0x32,0xED
 fnc_ln2:  db 0x86,0x5C,0x2C,0xEA
-fn_names: db 'ABS','SQT','SIN','COS','ATN','EXP','LOG'
+fn_names: db 'ABS','SQT','SIN','COS','ATN','EXP','LOG','ITR','SGN','RAN'
 sin_divs: dw 6,20,42,72,110,156
 cos_divs: dw 2,12,30,56,90,132
 
@@ -2687,12 +2788,24 @@ ftf_5:
         jne ftf_6
         jmp fn_exp
 ftf_6:
+        cmp al,6
+        jne ftf_7
         jmp fn_log
+ftf_7:
+        cmp al,7
+        jne ftf_8
+        jmp fn_itr
+ftf_8:
+        cmp al,8
+        jne ftf_9
+        jmp fn_sgn
+ftf_9:
+        jmp fn_ran
 ftf_ret:
         ret
 ftf_next:
         inc dx
-        cmp dx,7
+        cmp dx,10
         jae tr_p3            ; 8086 trampoline: jb ftf_loop is out of short range
         jmp ftf_loop
 tr_p3:
@@ -2791,6 +2904,102 @@ fn_abs:
         jmp fp_negate
 fn_abs_ret:
         ret
+
+; fn_itr: FITR, truncation toward zero at any magnitude (CVIT
+; fp_trunc's contract; fp_to_int16 is only the int16 cousin).
+; The value is magnitude * 2^E: E >= 0 is already an integer
+; and returns untouched, E < 0 shifts the magnitude right by
+; -E -- toward zero for both signs, since the sign rides
+; separately -- and repacks at exponent 0. |x| < 1 falls out
+; as zero. No rounding can sneak in: the shifted magnitude is
+; smaller than the normalized one fp_pack already accepted.
+fn_itr:
+        mov bx,fp_a
+        mov di,wa
+        call fp_unpack
+        mov cx,[es:wa+6]
+        test cx,cx
+        jns fn_itr_ret
+        neg cx
+fn_itr_shr:
+        shr word [es:wa+4],1
+        rcr word [es:wa+2],1
+        rcr word [es:wa],1
+        loop fn_itr_shr
+        mov word [es:wa+6],0
+        jmp fp_pack
+fn_itr_ret:
+        ret
+
+; fn_sgn: FSGN is -1, 0 or 1. CVIT precedent, read from its
+; source: f_sgn returns zero for zero (FOCAL-71+ manners, not
+; FOCAL-69's FSGN(0)=1). Randall's own FOCAL outranks DEC here.
+fn_sgn:
+        call fp_sign
+        jmp fp_from_int
+
+; fn_ran: FRAN(), a noise generator in [0,1). Not DEC's trick
+; of reading the interpreter as a table of random numbers: a
+; named PRNG, xorshift32 (Marsaglia: x ^= x<<13, x ^= x>>17,
+; x ^= x<<5), state in RAM at ran_state. The machine has no
+; entropy and the firmware clears nothing, so lifetime is the
+; machine's, as with the variable pool: BOOT clears RAM, a zero
+; state self-seeds to 0x9E3779B9 on first call, and every cold
+; start replays the same sequence (programs reproducible,
+; tests exact); RESET preserves RAM, so the sequence continues
+; where it left off. Flagged for Randall in the completion
+; spec. The argument is ignored: FRAN(), FRAN(0) and FRAN(123)
+; all work, empty parens because a bare ')' already parses as
+; a zero factor without advancing. Output is the top 22 bits
+; of the state over 2^22 -- the mantissa's honest resolution.
+fn_ran:
+        mov ax,[es:ran_state]
+        or ax,[es:ran_state+2]
+        jnz fn_ran_go
+        mov word [es:ran_state],0x79B9
+        mov word [es:ran_state+2],0x9E37
+fn_ran_go:
+        mov ax,[es:ran_state]   ; x ^= x << 13
+        mov dx,[es:ran_state+2]
+        mov bx,ax
+        mov cl,3
+        shr bx,cl
+        mov cl,13
+        shl dx,cl
+        or dx,bx
+        shl ax,cl
+        xor [es:ran_state],ax
+        xor [es:ran_state+2],dx
+        mov ax,[es:ran_state+2] ; x ^= x >> 17 (high word only moves down)
+        shr ax,1
+        xor [es:ran_state],ax
+        mov ax,[es:ran_state]   ; x ^= x << 5
+        mov dx,[es:ran_state+2]
+        mov bx,ax
+        mov cl,11
+        shr bx,cl
+        mov cl,5
+        shl dx,cl
+        or dx,bx
+        shl ax,cl
+        xor [es:ran_state],ax
+        xor [es:ran_state+2],dx
+        mov ax,[es:ran_state]   ; magnitude = state >> 10, value = M * 2^-22
+        mov dx,[es:ran_state+2]
+        mov bx,dx
+        mov cl,6
+        shl bx,cl
+        mov cl,10
+        shr ax,cl
+        or ax,bx
+        mov [es:wa],ax
+        shr dx,cl
+        mov [es:wa+2],dx
+        xor ax,ax
+        mov [es:wa+4],ax
+        mov word [es:wa+6],-22
+        mov byte [es:wa+8],0
+        jmp fp_pack
 
 fn_sqrt:
         call fp_sign
@@ -3430,6 +3639,7 @@ fat_ret:
 ; silently.
 buffer       equ 0x0200
 var_count    equ 0x0300         ; word; the old 26 scalars lived here
+ran_state    equ 0x0302         ; dword xorshift32 state; 0 = unseeded (BOOT)
 prog_records equ 256
 prog_recsize equ 68
 program      equ 0x4000
@@ -3492,6 +3702,9 @@ call_grp     equ 0x2386
 call_kind    equ 0x238E
 w_mode       equ 0x2396
 w_target     equ 0x2398
+pw_base      equ 0x23A0         ; ^ computation scratch, one at a time
+pw_res       equ 0x23A4
+pw_exp       equ 0x23A8         ; word; unsigned once the sign is spent
 store_ok     equ 0x2800
 ld_count     equ 0x2802
 ld_group     equ 0x2804
@@ -3499,6 +3712,12 @@ ld_seen      equ 0x2810
 
 %if prog_recsize != 68
 %error "record layout code (key, length, 62 chars) assumes 68 bytes"
+%endif
+%if ran_state+4 > 0x2200
+%error "ran_state overlaps floating-point scratch"
+%endif
+%if pw_exp+2 > line_temp
+%error "power scratch overlaps line/run scratch"
 %endif
 %if buffer+251 > var_count
 %error "input buffer overlaps var_count"

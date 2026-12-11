@@ -674,6 +674,132 @@ if (args.Length > 1)
     RunUntilPrompt();
     Check(PoolCount() == 0, "M6.1 BOOT empties the pool");
     CheckFn("X(4)", 0);
+
+    // --- M6.2: FITR/FSGN, ^, FRAN (docs/focal-completion.md;
+    // CVIT precedent where Randall's FOCALs already decided) ---
+    // FRAN first, while the machine is still cold from the BOOT
+    // above: xorshift32 self-seeded to 0x9E3779B9 replays the
+    // same sequence every cold start, so these are exact.
+    CheckFn("FRAN()", 0.3166);
+    CheckFn("FRAN()", 0.8757);
+    CheckFn("FRAN(0)", 0.4833);     // argument tolerated, ignored
+    CheckFn("FRAN()", 0.0059);
+    CheckFn("FRAN()", 0.8992);
+    // RESET preserves RAM, so the sequence continues, not replays.
+    m.Cpu.Reset();
+    RunUntilPrompt();
+    CheckFn("FRAN()", 0.9748);
+    // Distribution sanity: 200 more, all in [0,1), essentially
+    // all distinct at TYPE precision, mean near a half.
+    var ranSeen = new System.Collections.Generic.HashSet<double>();
+    double ranSum = 0; int ranOut = 0;
+    for (int i = 0; i < 200; i++)
+    {
+        double r = EvalNumber("FRAN()");
+        if (r < 0 || r >= 1) ranOut++;
+        ranSeen.Add(r); ranSum += r;
+    }
+    Check(ranOut == 0, "M6.2 FRAN stays in [0,1) for 200 calls");
+    Check(ranSeen.Count >= 180, $"M6.2 FRAN is not stuck ({ranSeen.Count} distinct of 200)");
+    Check(ranSum / 200 > 0.4 && ranSum / 200 < 0.6, $"M6.2 FRAN mean near a half ({ranSum / 200})");
+
+    // FITR: toward zero, full range, no int16 anywhere near it.
+    CheckFn("FITR(0)", 0);
+    CheckFn("FITR(0.9999)", 0);
+    CheckFn("FITR(-0.9999)", 0);
+    CheckFn("FITR(2.99)", 2);
+    CheckFn("FITR(-2.99)", -2);      // FOCAL-71's own sample
+    CheckFn("FITR(-2)", -2);
+    CheckFn("FITR(123456.75)", 123456);
+    CheckFn("FITR(1048576.75)", 1048576);
+    CheckFn("FITR(16777216)", 16777216);       // 2^24, mantissa's edge
+    CheckFn("FITR(1073741824)", 1073741824);   // 2^30, already integral
+    CheckFn("FITR(-1073741824)", -1073741824);
+    CheckFn("FITR(2^40)", Math.Pow(2, 40));
+    // A differential table against the host's truncation.
+    string[] itrCases = { "3.14159", "-3.14159", "99.5", "-99.5", "0.5", "-0.5",
+        "1234.5678", "-1234.5678", "65535.9", "-65535.9", "7", "-7", "100000.25" };
+    int itrFailures = 0;
+    foreach (var c in itrCases)
+    {
+        double want = Math.Truncate(double.Parse(c, System.Globalization.CultureInfo.InvariantCulture));
+        if (Math.Abs(EvalNumber($"FITR({c})") - want) > 0.0001) itrFailures++;
+    }
+    Check(itrFailures == 0, "M6.2 FITR differential table (13 cases vs host truncation)");
+
+    // FSGN: CVIT's f_sgn, zero for zero -- not FOCAL-69's 1.
+    CheckFn("FSGN(0)", 0);
+    CheckFn("FSGN(-5)", -1);
+    CheckFn("FSGN(0.001)", 1);
+    CheckFn("FSGN(FITR(-0.5))", 0);
+
+    // ^: CVIT's shape. Right-associative, tighter than * and /,
+    // unary minus looser, integer exponent truncated toward zero.
+    CheckFn("2^10", 1024);
+    CheckFn("2^3^2", 512);           // 2^(3^2), not (2^3)^2
+    CheckFn("(2^3)^2", 64);
+    CheckFn("-2^2", -4);             // -(2^2)
+    CheckFn("(-2)^2", 4);
+    CheckFn("(-2)^3", -8);
+    CheckFn("2*3^2", 18);
+    CheckFn("2^3*4", 32);
+    CheckFn("2^-2", 0.25);
+    CheckFn("2^2.9", 4);             // exponent truncates, FOCAL-69 style
+    CheckFn("2^-2.9", 0.25);
+    CheckFn("4^0.5", 1);             // no fractional exponents: 4^0
+    CheckFn("0^0", 1);
+    CheckFn("0^5", 0);
+    CheckFn("5^0", 1);
+    CheckFn("1^32767", 1);           // by squaring, not by patience
+    CheckFn("(-1)^32767", -1);
+    CheckFn("2^30", 1073741824);
+    CheckFn("10^9", 1000000000);
+    CheckFn("3^-2", 1.0 / 9);
+    CheckFn("FABS(-2)^2", 4);        // CVIT's verified probe
+    Eval("SET X(2)=3");
+    CheckFn("X(2)^3", 27);
+    CheckFn("2^X(2)", 8);
+    // Error paths ride the plumbing and abort a running program.
+    Check(Eval("TYPE 0^-1").Contains("?DIV0"), "M6.2 0^-1 reports ?DIV0");
+    Check(Eval("TYPE 2^1000").Contains("?OVF"), "M6.2 2^1000 reports ?OVF");
+    Check(Eval("TYPE 2^-1000").Contains("?UNF"), "M6.2 2^-1000 reports ?UNF, not ?OVF on the way up");
+    Check(Eval("TYPE 0.5^-1000").Contains("?OVF"), "M6.2 0.5^-1000 reports ?OVF");
+    Check(Eval("TYPE 2^100000").Contains("?OVF"), "M6.2 exponent past int16 reports ?OVF (CVIT clamps; flagged)");
+    Check(Eval("TYPE 2^-32768").Contains("?UNF"), "M6.2 exponent -32768 works as 32768 unsigned");
+    Eval("ERASE");
+    Eval("1.10 TYPE 1,!");
+    Eval("1.20 TYPE 0^-1,!");
+    Eval("1.30 TYPE 99,!");
+    string abortRun = Eval("GO");
+    Check(abortRun.Contains("?DIV0") && !abortRun.Contains("99.0000"),
+        "M6.2 power error aborts a running program");
+    // Unknown F-names keep their old behaviour: variable F, the
+    // rest of the word unread. Not new, just pinned.
+    Eval("SET F=3");
+    CheckFn("FZZZ(2)", 3);
+    Eval("SET F(2)=7");
+    CheckFn("F(2)+FITR(2.9)+FSGN(-1)", 8);
+
+    // The new pieces together: a table of cubes through
+    // subscripts and ^, summed. Unwritable two milestones ago.
+    Eval("ERASE");
+    Eval("1.10 FOR I=1,1,5 SET X(I)=I^3");
+    Eval("1.20 SET S=0");
+    Eval("1.30 FOR I=1,1,5 SET S=S+X(I)");
+    Eval("1.40 TYPE S,!");
+    Check(Eval("GO").Contains("225.0000"), "M6.2 cubes table sums to 225");
+
+    // Dice from a cold start: FITR(FRAN()*6)+1 ten times is a
+    // known sequence (2 6 3 1 6 6 5 6 4 5), so the program's
+    // answer is exact, and BOOT replaying the sequence is the
+    // point being tested.
+    m.ClearRam();
+    m.Cpu.Reset();
+    RunUntilPrompt();
+    Eval("1.10 SET S=0");
+    Eval("1.20 FOR I=1,1,10 SET S=S+FITR(FRAN()*6)+1");
+    Eval("1.30 TYPE S,!");
+    Check(Eval("GO").Contains("44.0000"), "M6.2 cold-start dice: ten rolls sum to 44");
 }
 
 

@@ -100,21 +100,60 @@ RAM map after M6.1 (segment 0; DS is ROM, ES is RAM):
 0xFFFE  stack top (grows down; pool end is asserted clear)
 ```
 
-### M6.2 -- FITR/FSGN, ^, FRAN
+### M6.2 -- FITR/FSGN, ^, FRAN (done 2026-12-10, uncommitted)
 
-- `FITR` (truncate toward zero) and `FSGN` first: easy, and
-  `FITR` unlocks the calendar-style programs. `fp_to_int16`
-  from M6.1 is the subscript-sized cousin; `FITR` itself must
-  truncate a packed float of any magnitude, not just int16.
-- `^` exponentiation. Design questions for Randall: negative
-  bases, fractional exponents (via `FEXP`/`FLOG` for positive
-  bases? integer exponents by repeated multiplication, exact
-  for small cases?), `0^0`, and precedence against unary minus
-  and `*`.
-- `FRAN`. Design questions: seeding and determinism. A fixed
-  seed makes programs reproducible and tests exact; where
-  would entropy even come from on this machine, and should
-  RESET replay the same sequence?
+Precedent first, as planned: CVIT (biscvit scripts/focal.py,
+docs/focal.md) had already decided most of it, and DEC canon
+agreed where it mattered.
+
+- `FITR` truncates toward zero at any magnitude (CVIT
+  `fp_trunc`; FOCAL-71's sample `FITR(-2.99) = -2`). In
+  Ruddy's format that is nearly free: value is magnitude x
+  2^E, so E >= 0 returns untouched and E < 0 shifts the
+  magnitude right by -E and repacks. Differential table
+  against host truncation in the battery, plus 2^24, 2^30,
+  and 2^40 edges.
+- `FSGN` is -1, 0 or 1. CVIT's `f_sgn` returns zero for zero
+  (FOCAL-71+ manners, not FOCAL-69's `FSGN(0)=1`); Randall's
+  own FOCAL outranks DEC, so Ruddy matches CVIT.
+- `^` is CVIT's `eval_power` shape: right-associative
+  (`2^3^2 = 512`), tighter than `*` and `/`, unary minus
+  looser (`-2^2 = -4`, `(-2)^2 = 4`), integer exponent
+  truncated toward zero (FOCAL-69 converted the exponent to
+  an integer too, so `4^0.5 = 1` and there is no FEXP/FLOG
+  route to argue about), `0^0 = 1`, by squaring. Errors ride
+  `fp_err`: `0^-1` is `?DIV0`, `2^1000` `?OVF`, and a power
+  error aborts a running program like every other error.
+  Two flagged deviations from CVIT, Randall to ratify:
+  1. An exponent outside int16 is `?OVF`, where CVIT clamps
+     to +-32767. Ruddy's M6.1 subscript contract is `?OVF`,
+     and one error contract beats two.
+  2. A negative exponent reciprocates the base first, where
+     CVIT reciprocates the result. Same answers at TYPE
+     precision, but `2^-1000` is honestly `?UNF` instead of
+     overflowing on the way up, and `0.5^-1000` is `?OVF`.
+- `FRAN()` is in [0,1), a named PRNG rather than DEC's trick
+  of reading the interpreter as a table of random numbers:
+  xorshift32 (x ^= x<<13, x ^= x>>17, x ^= x<<5), state in
+  RAM at 0x0302, output the top 22 bits over 2^22. The
+  argument is ignored (`FRAN()`, `FRAN(0)`, `FRAN(123)` all
+  work; empty parens because a bare `)` already parses as a
+  zero factor). Lifetime is the machine's, as with the pool,
+  and is a proposed default for Randall to ratify: BOOT
+  clears RAM, a zero state self-seeds to 0x9E3779B9, every
+  cold start replays the same sequence (0.3166, 0.8757,
+  0.4833, 0.0059, 0.8992, ... -- programs reproducible,
+  tests exact); RESET preserves RAM, so the sequence
+  continues. Battery: 200 calls in [0,1), 195 distinct at
+  TYPE precision, mean 0.510, and ten cold-start dice
+  (`FITR(FRAN()*6)+1`) summing to exactly 44.
+- Unknown F-names keep their old behaviour, now pinned by a
+  check: variable F, the rest of the word unread (`FZZZ(2)`
+  with F=3 is 3). CVIT gives `?FUN`; changing Ruddy to match
+  is a separate ruling, not a side effect.
+
+Battery 183 -> 243 PASS / 0 FAIL on quack; ROM 65,536 bytes;
+zero 0F 8x in the listing, `cpu 8086` still standing guard.
 
 ### M6.3 -- manners
 
@@ -137,12 +176,15 @@ RAM map after M6.1 (segment 0; DS is ROM, ES is RAM):
 ## Open questions for Randall
 
 1. `MODIFY` in or out?
-2. `^` semantics: negative/fractional exponents, `0^0`,
-   precedence.
-3. `FRAN` seeding: deterministic fixed seed, or something
-   else, and what RESET does to the sequence.
-4. `TYPE %` syntax: full FOCAL-69 `%n.m`, or a subset?
-5. Banner version when this lands (V0.6? V1.0?).
+2. `TYPE %` syntax: full FOCAL-69 `%n.m`, or a subset?
+3. Banner version when this lands (V0.6? V1.0?).
+4. Ratify or overturn M6.2's flagged defaults: exponent
+   past int16 is `?OVF` (CVIT clamps), negative exponent
+   reciprocates the base first, FRAN replays from BOOT and
+   continues across RESET, unknown F-names stay variable F
+   (CVIT: `?FUN`).
+5. Remove the emulator's 386-style 0F 8x support, so the
+   next relapse fails loudly instead of running?
 
 ## Standing constraints
 
